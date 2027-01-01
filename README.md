@@ -5,7 +5,7 @@
 <h1 align="center">UltraCam</h1>
 
 <p align="center">
-  <b>A cinema camera app for the OPPO Find X9 Ultra.</b><br>
+  <b>A cinema camera app (tuned for the OPPO Find X9 Ultra).</b><br>
   ProRes, APV 4:2:2, RAW video and open gate, developed from the sensor's own data while you film.
 </p>
 
