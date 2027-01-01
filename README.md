@@ -219,7 +219,6 @@ Long 4K 60 clips still lose frames as the phone heats up. A fair PRO comparison 
 
 ### Needs eyes and hands
 
-- Recording with a burnt-in LUT, in HEVC and ProRes
 - ProRes 4444 clips of 40 seconds and more on a warm phone
 - Eye and head tracking on people who walk, turn away and cross paths
 - How steady each stabilizer level feels while walking, compared with the stock camera
