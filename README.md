@@ -10,6 +10,11 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/peppecaru00/UltraCam-app/releases/latest"><b>Download the APK</b></a><br>
+  <sub>For the Find X9 Ultra (CPH2841). An early build: try it before you rely on it for a shoot.</sub>
+</p>
+
+<p align="center">
   <img src="docs/viewfinder.jpg" width="98%" alt="UltraCam recording in landscape, with focus, white balance, ISO, shutter and sound levels">
   <img src="docs/controls.jpg" width="49%" alt="Controls while recording: LUT, torch, false colour, peaking, grid, focus tracking and stabilizer">
   <img src="docs/luts.jpg" width="49%" alt="LUT menu while recording">
@@ -153,6 +158,10 @@ The interface is inspired by Apple's Liquid Glass and built from scratch for And
 - **ProRes has no hardware support on this phone.** UltraCam encodes it on the graphics chip and the processor. It is an independent implementation, not certified by Apple.
 - **RAW clips stay raw.** They have no gyroscope stabilization or noise reduction.
 - **Zoom across lenses** in NORMAL is still in development.
+
+## Install it
+
+Download the APK from the [latest release](https://github.com/peppecaru00/UltraCam-app/releases/latest) on your phone, open it, and allow your browser or file manager to install apps when Android asks.
 
 ## Build it
 
