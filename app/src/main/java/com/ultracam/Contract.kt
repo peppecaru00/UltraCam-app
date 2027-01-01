@@ -180,9 +180,6 @@ data class RecordingStats(
     val sound: List<Float> = emptyList(),
 )
 
-/** How far the picture is zoomed, in the millimetres of [Lens.equivalentMm], and how far it can be. At their own number the [lenses] show all they have. */
-data class Zoom(val mm: Float, val range: ClosedFloatingPointRange<Float>, val lenses: List<Lens>)
-
 enum class Phase { STARTING, READY, RECORDING, SAVING, FAILED }
 
 data class CameraState(
@@ -190,8 +187,6 @@ data class CameraState(
     val lenses: List<Lens> = emptyList(),
     val caps: LensCaps? = null,
     val settings: CameraSettings? = null,
-    /** Only without PRO: [CameraSettings.lens] follows it then, also while recording. */
-    val zoom: Zoom? = null,
     val live: LiveReadout? = null,
     val faces: List<Face> = emptyList(),
     val target: Target? = null,
@@ -231,12 +226,9 @@ interface CameraController {
      */
     fun update(change: (CameraSettings) -> CameraSettings)
 
-    /** Zooms to [mm], see [CameraState.zoom], also while recording. Saying again where it is makes it ready for more, so a touch should do that. */
-    fun zoom(mm: Float)
-
     /**
      * Focuses on [spot], measures the light there and stays with it, also while recording. With [lock], focus and exposure
-     * freeze as soon as the picture is sharp there. Null goes back to automatic. Changing the lens does that too, but not by [zoom].
+     * freeze as soon as the picture is sharp there. Null goes back to automatic. Changing the lens does that too.
      */
     fun focusAt(spot: Spot?, lock: Boolean = false)
 

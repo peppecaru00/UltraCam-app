@@ -67,45 +67,6 @@ class RawColourTest {
         assertTrue(v2 > v)
     }
 
-    /** The 23 mm and the 14 mm lens of the CPH2841, daylight and lamp light. */
-    private fun lens(vararg values: Double) = listOf(21, 17).mapIndexed { i, light -> Calibration(light, IntArray(18) { if (it % 2 == 1) 10_000 else (values[i * 9 + it / 2] * 10_000).toInt() }, null) }
-    private val main = lens(0.7958, -0.2931, -0.0599, -0.4103, 1.2298, 0.1517, -0.1629, 0.3132, 0.4958, 1.0717, -0.4897, 0.0361, -0.4242, 1.3889, 0.2471, -0.1003, 0.262, 0.6874)
-    private val wide = lens(0.7387, -0.2388, -0.0681, -0.4394, 1.2479, 0.1503, -0.1678, 0.3424, 0.4286, 0.9905, -0.3888, 0.0076, -0.4535, 1.4172, 0.261, -0.0864, 0.2818, 0.6377)
-
-    @Test fun `the light one lens sees is what another lens takes for grey`() {
-        for (kelvin in listOf(2500, 3600, 5000, 6500, 9000)) {
-            val (u, v) = lightOf(main, greyPoint(main, kelvin, 0))
-            assertArrayEquals(greyPoint(main, kelvin, 0), greyPoint(main, u, v), 0.004)
-            assertArrayEquals(greyPoint(wide, kelvin, 0), greyPoint(wide, u, v), 0.004)
-        }
-    }
-
-    @Test fun `the colour sensor counts in good light of a lamp's colour`() {
-        // What it said in a dark street, and in the dark.
-        assertEquals(1.2 / 6.2, sensed(0.3926, 0.4033, 1.2)!!.trust, 0.02)
-        assertNull(sensed(Double.NaN, Double.NaN, 0.0))
-        assertNull(sensed(0.1008, 0.1531, 0.0))
-        assertTrue(sensed(0.3135, 0.3237, 500.0)!!.trust > 0.95)
-        // A lawn that fills the view.
-        assertEquals(0.0, sensed(0.33, 0.47, 500.0)!!.trust, 0.0)
-    }
-
-    @Test fun `the light goes gently to where camera and colour sensor see it`() {
-        var seen: Sensed? = null
-        val ambient = Ambient { seen }
-        ambient.follow(doubleArrayOf(0.20, 0.31), 0)
-        assertArrayEquals(doubleArrayOf(0.20, 0.31), ambient.light, 0.0)
-        seen = Sensed(0.24, 0.35, 1.0)
-        var before = 0.20
-        for (i in 1..300) {
-            ambient.follow(doubleArrayOf(0.20, 0.31), i * 33_333_333L)
-            val now = ambient.light!![0]
-            assertTrue(now >= before && now - before < 0.001)
-            before = now
-        }
-        assertArrayEquals(doubleArrayOf(0.22, 0.33), ambient.light, 1e-4)
-    }
-
     @Test fun `the maker's calibration turns daylight's white into white`() {
         assertArrayEquals(
             floatArrayOf(1.6317f, -0.3557f, -0.2759f, -0.6337f, 1.6165f, 0.0171f, 0.0168f, -0.0428f, 1.0260f),

@@ -331,20 +331,8 @@ fun GlassScreen(
                             CornerKeys(settings, angle, ready || recording, controller::update, controlsKey) { show(Sheet.CONTROLS, controlsKey) }
                         }
                     }
-                    val zoom = state.zoom
-                    Shown((!recording || zoom != null) && around && lensesFit, Modifier.align(Alignment.BottomCenter).padding(bottom = LENSES_BOTTOM), leaves = if (settings.pro) Motion.gentle() else Motion.away()) {
-                        val lenses = if (recording && zoom != null) zoom.lenses else state.lenses.filter { it.front == settings.lens.front }
-                        // By the number, because the camera only changes the lens once nobody can see it.
-                        val selected = zoom?.run { this.lenses.lastOrNull { it.equivalentMm <= mm + 0.5f } } ?: settings.lens
-                        LensRow(lenses, selected, zoom?.mm, ready || recording, angle) { lens ->
-                            if (zoom != null && lens in zoom.lenses) controller.zoom(lens.equivalentMm.toFloat()) else controller.update { it.copy(lens = lens) }
-                        }
-                    }
-                    Shown(zoom != null && clear, Modifier.align(Alignment.BottomCenter).padding(start = EDGE, end = EDGE, bottom = VALUES_BOTTOM)) {
-                        // As it was, while it goes.
-                        val last = remember { arrayOf(zoom) }
-                        if (zoom != null) last[0] = zoom
-                        last[0]?.let { ZoomScale(it, angle, Modifier, controller::zoom) }
+                    Shown(!recording && around && lensesFit, Modifier.align(Alignment.BottomCenter).padding(bottom = LENSES_BOTTOM), leaves = if (settings.pro) Motion.gentle() else Motion.away()) {
+                        LensRow(state.lenses.filter { it.front == settings.lens.front }, settings.lens, ready, angle) { lens -> controller.update { it.copy(lens = lens) } }
                     }
                 }
                 if (settings != null && caps != null) Shown(
@@ -596,12 +584,9 @@ internal fun FalseColourIcon(on: Boolean, modifier: Modifier = Modifier) {
     })
 }
 
-/**
- * The focal lengths there are on this side of the phone, and a drop that lifts off, goes to the chosen one and lies down there. Hidden when there is only one.
- * The chosen one says how far it is zoomed, [mm], if it can be.
- */
+/** The focal lengths there are on this side of the phone, and a drop that lifts off, goes to the chosen one and lies down there. Hidden when there is only one. */
 @Composable
-private fun LensRow(lenses: List<Lens>, selected: Lens, mm: Float?, enabled: Boolean, angle: State<Float>, onSelect: (Lens) -> Unit) {
+private fun LensRow(lenses: List<Lens>, selected: Lens, enabled: Boolean, angle: State<Float>, onSelect: (Lens) -> Unit) {
     if (lenses.size < 2) return
     val ordered = remember(lenses) { lenses.sortedBy { it.equivalentMm } }
     val haptics = LocalHapticFeedback.current
@@ -628,7 +613,7 @@ private fun LensRow(lenses: List<Lens>, selected: Lens, mm: Float?, enabled: Boo
                 ) {
                     Box(Modifier.upright(angle).clearAndSetSemantics {}, Alignment.Center) {
                         // The number of the chosen one is larger and makes room for what it is in.
-                        BasicText("${if (lens == selected && mm != null) mm.roundToInt() else lens.equivalentMm}", Modifier.graphicsLayer {
+                        BasicText("${lens.equivalentMm}", Modifier.graphicsLayer {
                             scaleX = 0.82f + 0.18f * chosen.value
                             scaleY = scaleX
                             translationY = -5.dp.toPx() * chosen.value

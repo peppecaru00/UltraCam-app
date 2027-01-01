@@ -288,20 +288,6 @@ class ChoicesTest {
         assertEquals(pro, lens.settle(pro))
     }
 
-    @Test fun `without PRO every lens has the sizes of the main one, so the zoom can go from one to the other`() {
-        val open = FrameSize(4080, 3064)
-        val main = info.copy(modes = mapOf(Codec.HEVC8 to mapOf(uhd to listOf(30, 60, 120), open to listOf(24, 30))), develops = true, sensor = FrameSize(4080, 3064))
-        val wide = info.copy(modes = mapOf(Codec.HEVC8 to mapOf(uhd to listOf(30, 60), rawFull to listOf(24, 30))), develops = true, sensor = rawFull, feelsTurns = true, movesLens = false).withSizesOf(main)
-        val s = settings.copy(codec = Codec.HEVC8, size = open, pro = false)
-        assertEquals(listOf(open, open), listOf(main, wide).map { it.settle(s).size })
-        assertEquals(listOf(open, open).map { it.width / 2 }, listOf(main, wide).map { it.previewSize(s)!!.width })
-        assertEquals("its own with PRO", rawFull, wide.settle(s.copy(size = rawFull, pro = true)).size)
-        assertEquals("a rate it hasn't got", 60, wide.settle(s.copy(size = uhd, fps = 120)).fps)
-        assertEquals(listOf(true, false, false), listOf(s, s.copy(pro = true), s.copy(lens = Lens("1", 24, true))).map(main::zooms))
-        // A steadied clip shows less of what the lens sees, which counts as magnified.
-        assertEquals(1.1, main.covered(s.copy(size = uhd)) / wide.covered(s.copy(size = uhd, stabilization = Stabilization.MEDIUM)), 0.08)
-    }
-
     @Test fun `the viewfinder of developed clips is developed from RAW and has their shape`() {
         val tall = FrameSize(4080, 2552)
         val lens = info.copy(develops = true, sensor = FrameSize(4080, 3064), feelsTurns = true, movesLens = true, previews = listOf(hd, FrameSize(1440, 1080)))

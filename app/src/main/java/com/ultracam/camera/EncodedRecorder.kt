@@ -212,8 +212,8 @@ internal class EncodedRecorder(
 
     override val stats: StateFlow<RecordingStats> = _stats
     private val input: Surface = MediaCodec.createPersistentInputSurface()
-    /** That of the lens in charge, see [Stage]. */
-    @Volatile var developer: RawDeveloper? = null
+    var developer: RawDeveloper? = null
+        private set
     override val surface: Surface get() = developer?.surface ?: input
 
     init {
