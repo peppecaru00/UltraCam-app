@@ -18,6 +18,8 @@
 
 The Find X9 Ultra has excellent cameras, and its stock app decides most of what happens to their picture. UltraCam takes the RAW data instead and does the rest itself: colour, noise reduction, stabilization, log curve and encoding. You choose how much of that you want, down to none at all.
 
+> **Tuned for one phone: the OPPO Find X9 Ultra (CPH2841).** Sensor modes, noise, exposure and stabilization were measured on this phone, lens by lens. That's how UltraCam **unlocks dual conversion gain (DCG) for RAW and log video**, which Android doesn't offer to apps. [See how it works.](#how-ultracam-unlocks-dcg)
+
 ## Why use it instead of the stock camera?
 
 This is about **video**. UltraCam doesn't take photos.
@@ -84,6 +86,21 @@ Load any `.cube` file and see your log picture through it. Leave **Burn in** off
 ### Two modes
 
 **NORMAL** is point and shoot: automatic settings, a clean picture and files that play everywhere. **PRO** opens everything above.
+
+## How UltraCam unlocks DCG
+
+With dual conversion gain, the sensor reads every pixel twice from the same exposure: once with high gain for clean shadows, once with low gain to hold the highlights. Merged, the two give one picture with more range. Both readings share the exposure, so there is no ghosting as with HDR from several shots.
+
+The Find X9 Ultra's sensors can do this, but Android's camera interface has no setting for it and doesn't list it. UltraCam gets there in four steps:
+
+1. **It picks the sensor mode itself.** OPPO's camera driver accepts a setting, `com.oplus.engineercamera.agingtest.mode.select`, that chooses directly how the sensor is read. UltraCam sends the number of the DCG mode measured for each lens: 27 for 23 mm, 23 for 69 mm, and 14 or 6 for 230 mm.
+2. **It takes the merged RAW picture,** with 12 bits (14 on the 69 mm lens) instead of the usual 10.
+3. **It corrects what the phone reports.** In these modes the white level Android gives is wrong, and the driver may quietly hold back sensor gain. UltraCam reads how much is missing and makes up for it in every frame.
+4. **It develops the picture itself,** with noise values measured for DCG on each lens, into ProRes, APV, HEVC or H.264. Or it saves the RAW data as it is.
+
+No root and no changes to the phone are needed. In PRO, a **DCG** switch turns it on and off wherever it makes a difference. The [lens table](#lenses) shows where it works.
+
+These mode numbers belong to this phone and its current software. They don't carry over to other models, and a system update could change them. The idea came from [OP13-OCVM](https://github.com/ObyeBoss/OP13-OCVM), a project for the OnePlus 13.
 
 ## A gallery that understands your footage
 
