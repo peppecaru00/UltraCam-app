@@ -946,7 +946,7 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
         val info = camera(s).info
         val mode = sensorMode(s)
         val noise = noise(s)
-        val view = info.previewSize(s)?.takeIf { info.seesRaw(s) }?.let { RawView(surface, it, (c[CameraCharacteristics.SENSOR_ORIENTATION] ?: 90) / 90, info.viewScale(s)) }
+        val view = info.previewSize(s)?.takeIf { info.seesRaw(s) }?.let { RawView(surface, it, (c[CameraCharacteristics.SENSOR_ORIENTATION] ?: 90) / 90, s.lens.front, info.viewScale(s)) }
         val zoomed = zoomScale(s)?.let { scale ->
             // While one lens gives way to another the clip needs both their pictures of the same moment.
             val waits = scale.lenses.any { it.lens.cameraId.let(cameras::getValue).info.stabilization(s.copy(lens = it.lens)) >= Stabilization.LIGHT }

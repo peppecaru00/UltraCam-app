@@ -38,6 +38,7 @@ struct Shape {
     int curve;             // as in Curve of Contract.kt: O-Log2, LogC3
     Layout layout;
     int turn;              // quarter turns clockwise, only for RGBA
+    bool mirrored;         // after that, left and right swapped, only for RGBA
     int clean;             // how thoroughly noise is taken out with the help of the pictures before: 0 not at all, 1 fast, 2 well
     int strength;          // how strongly then, from 1 to 3
     int ahead;             // how many finished pictures can be stored later

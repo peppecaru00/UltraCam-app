@@ -598,18 +598,23 @@ kernel void give(GIVEN, global Out *out, int stride, int chromaStart, int chroma
     KEEP(CHROMA(colour), out + chromaStart + y / LINES * chromaStride + x);
 }
 #else
-// For the screen, on its way turned clockwise TURN times by 90 degrees.
+// For the screen, on its way turned clockwise TURN times by 90 degrees and then, if MIRRORED, as in a mirror.
 kernel void give(GIVEN, global uchar4 *out, int stride, int width, int height, float share TABLE EASED) {
     // Line by line of what is stored: sideways it takes the memory more than twice as long.
     const int column = get_global_id(0), row = get_global_id(1);
-#if TURN == 0
-    const int x = column, y = row;
-#elif TURN == 1
-    const int x = row, y = height - 1 - column;
-#elif TURN == 2
-    const int x = width - 1 - column, y = height - 1 - row;
+#ifdef MIRRORED
+    const int across = (TURN % 2 ? height : width) - 1 - column;
 #else
-    const int x = width - 1 - row, y = column;
+    const int across = column;
+#endif
+#if TURN == 0
+    const int x = across, y = row;
+#elif TURN == 1
+    const int x = row, y = height - 1 - across;
+#elif TURN == 2
+    const int x = width - 1 - across, y = height - 1 - row;
+#else
+    const int x = width - 1 - row, y = across;
 #endif
     const float2 at = (float2)(x + 0.5f, y + 0.5f);
     const Warp warp = warpAt(at, warps, bands, bandsPerLine);

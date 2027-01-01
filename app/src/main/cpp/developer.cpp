@@ -34,7 +34,7 @@ public:
         const auto define = [](const char *name, auto value) { return std::string(" -D") + name + "=" + std::to_string(value); };
         const std::string source = std::string(kDevelop) + kClean + (packs() ? proresSource(false) : "");
         if (const char *problem = OpenCl::prepare(source.c_str(), shape.glance ? "glance" : "develop", define("SCALE", scale) + define("RED_X", shape.redX) + define("RED_Y", shape.redY) +
-            define("CURVE", shape.curve) + define("LAYOUT", int(shape.layout)) + define("TURN", shape.turn) + (shape.follow() ? " -DFOLLOW" + define("REACH_FAR", shape.patient ? 7 : 4) : "") + (shape.glance ? " -DGLANCE" : "") + (quick() ? " -DQUICK" : "") + (shape.clean ? define("CLEAN", shape.clean) + define("STRENGTH", shape.strength) : "") +
+            define("CURVE", shape.curve) + define("LAYOUT", int(shape.layout)) + define("TURN", shape.turn) + (shape.mirrored ? " -DMIRRORED" : "") + (shape.follow() ? " -DFOLLOW" + define("REACH_FAR", shape.patient ? 7 : 4) : "") + (shape.glance ? " -DGLANCE" : "") + (quick() ? " -DQUICK" : "") + (shape.clean ? define("CLEAN", shape.clean) + define("STRENGTH", shape.strength) : "") +
             (shape.table.empty() ? "" : define("LOOK", shape.tablePoints)) + (packs() ? define("ACROSS", shape.outWidth / 16) + define("HEIGHT", shape.outHeight) + define("BLOCKS", blocks()) : ""), shape.patient)) return problem;
         cl::Int e;
         const auto find = [&](cl::Kernel &work, const char *name) { return (work = api.clCreateKernel(program, name, &e)) != nullptr; };
@@ -454,8 +454,8 @@ std::unique_ptr<Developer> Developer::create(Shape shape, std::string &problem) 
 /** Throws IllegalStateException when the phone can't do this. */
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_ultracam_camera_NativeDeveloper_create(JNIEnv *env, jobject, jint width, jint height, jint outWidth, jint outHeight, jint scale, jboolean glance, jint redX, jint redY, jint curve,
-                                                jint layout, jint turn, jint clean, jint strength, jint ahead, jboolean later, jboolean patient, jfloatArray table, jint tablePoints) {
-    Shape shape{width, height, outWidth, outHeight, scale, bool(glance), redX, redY, curve, Layout(layout), turn, clean, strength, ahead, bool(later), bool(patient), {}, tablePoints};
+                                                jint layout, jint turn, jboolean mirrored, jint clean, jint strength, jint ahead, jboolean later, jboolean patient, jfloatArray table, jint tablePoints) {
+    Shape shape{width, height, outWidth, outHeight, scale, bool(glance), redX, redY, curve, Layout(layout), turn, bool(mirrored), clean, strength, ahead, bool(later), bool(patient), {}, tablePoints};
     std::string problem;
     if (table) {
         shape.table.resize(size_t(env->GetArrayLength(table)));

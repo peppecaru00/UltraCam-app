@@ -155,8 +155,8 @@ internal fun pictureWriter(encoder: Surface, size: FrameSize, layout: Layout, la
     .setMaxImages(images)
     .build()
 
-/** The viewfinder where it shows what we develop, in pictures of [size] before they are turned clockwise [turn] times by 90 degrees. [scale] is as in [LensInfo.viewScale]. */
-internal class RawView(val surface: Surface, val size: FrameSize, val turn: Int, val scale: Int)
+/** The viewfinder where it shows what we develop, in pictures of [size] before they are turned clockwise [turn] times by 90 degrees and [mirrored]. [scale] is as in [LensInfo.viewScale]. */
+internal class RawView(val surface: Surface, val size: FrameSize, val turn: Int, val mirrored: Boolean, val scale: Int)
 
 /** In pixels, as it was measured for this very phone if it says so: the other is 4.5 % off on the CPH2841's main lens. */
 internal fun focalPixels(c: CameraCharacteristics): Float = c[CameraCharacteristics.LENS_INTRINSIC_CALIBRATION]?.get(0)?.takeIf { it > 0 }
@@ -219,7 +219,7 @@ internal class RawDeveloper(
         zoomed != null && view != null -> (zoomed.covered / viewScale).let { FrameSize(it.toInt() and -2, (it * viewSize.height / viewSize.width).toInt() and -2) }
         else -> viewSize
     }
-    internal val viewer = view?.let { NativeDeveloper.create(viewWhole, it.size, it.scale, red % 2, red / 2, curve, Layout.RGBA, it.turn, clean = if (noiseReduction == 0) 0 else viewEffort(size, fps), strength = noiseReduction, patient = fps <= 30, table = rec709Table(curve), glance = true) } ?: 0
+    internal val viewer = view?.let { NativeDeveloper.create(viewWhole, it.size, it.scale, red % 2, red / 2, curve, Layout.RGBA, it.turn, it.mirrored, clean = if (noiseReduction == 0) 0 else viewEffort(size, fps), strength = noiseReduction, patient = fps <= 30, table = rec709Table(curve), glance = true) } ?: 0
     private var seenPlain = false
     /** Pictures since the last one in the viewfinder. */
     private var unseen = 0
@@ -583,16 +583,16 @@ internal object NativeDeveloper {
      * Develops pictures of [size] and stores them as [out], which is smaller when they are moved. [clean] is how thoroughly
      * noise is taken out and [strength] how strongly, see developer.h; the last [ahead] pictures can be stored later. With either of them all pictures
      * of a clip have to come in turn. Their memory is there from the start, or [later] only once they come. [patient] lets everyone else use the chip first.
-     * [turn] is in quarter turns clockwise, only for the screen. [table] is a [lookTable], for clips in Rec.709.
+     * [turn] is in quarter turns clockwise and [mirrored] swaps left and right after that, both only for the screen. [table] is a [lookTable], for clips in Rec.709.
      * Throws IllegalStateException when the phone can't do this.
      */
     fun create(
-        size: FrameSize, out: FrameSize, scale: Int, redX: Int, redY: Int, curve: Curve, layout: Layout = Layout.P210, turn: Int = 0,
+        size: FrameSize, out: FrameSize, scale: Int, redX: Int, redY: Int, curve: Curve, layout: Layout = Layout.P210, turn: Int = 0, mirrored: Boolean = false,
         clean: Int = 0, strength: Int = 2, ahead: Int = 0, patient: Boolean = true, table: FloatArray? = null, glance: Boolean = false, later: Boolean = false,
-    ) = create(size.width, size.height, out.width, out.height, scale, glance, redX, redY, curve.ordinal, layout.ordinal, turn, clean, strength, ahead, later, patient, table, TABLE_POINTS)
+    ) = create(size.width, size.height, out.width, out.height, scale, glance, redX, redY, curve.ordinal, layout.ordinal, turn, mirrored, clean, strength, ahead, later, patient, table, TABLE_POINTS)
 
     private external fun create(
-        width: Int, height: Int, outWidth: Int, outHeight: Int, scale: Int, glance: Boolean, redX: Int, redY: Int, curve: Int, layout: Int, turn: Int,
+        width: Int, height: Int, outWidth: Int, outHeight: Int, scale: Int, glance: Boolean, redX: Int, redY: Int, curve: Int, layout: Int, turn: Int, mirrored: Boolean,
         clean: Int, strength: Int, ahead: Int, later: Boolean, patient: Boolean, table: FloatArray?, tablePoints: Int,
     ): Long
 
