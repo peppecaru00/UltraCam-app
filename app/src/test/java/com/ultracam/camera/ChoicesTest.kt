@@ -527,6 +527,13 @@ class ChoicesTest {
         assertEquals(3f, matrix.sum(), 0.0001f)
     }
 
+    @Test fun `white in the log picture lies where the last colour fills the sensor`() {
+        assertEquals(1.5625f, room(doubleArrayOf(0.46, 1.0, 0.64))) // blue, in daylight
+        assertEquals(1f, room(doubleArrayOf(1.0, 0.9, 0.3)))
+        // What O-Log2 bends at the top stays below 1, and has to be found there.
+        assertEquals(Curve.OLOG2.record(SENSOR_WHITE * 8).toFloat(), info.caps(settings, 8f, Curve.OLOG2).clipCode, 0f)
+    }
+
     @Test fun `the log curve gives the values in OPPO's white paper`() {
         val halfCode = 0.5 / 1023
         assertEquals(0.486829841, oLog2(0.177773433), halfCode)

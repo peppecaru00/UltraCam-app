@@ -446,7 +446,7 @@ internal data class LensInfo(
         hasLook = hasLook(s),
         burnt = burnt(s),
         viewCurve = shown,
-        clipCode = shown?.code(SENSOR_WHITE * lift)?.toFloat() ?: 1f,
+        clipCode = shown?.record(SENSOR_WHITE * lift)?.toFloat() ?: 1f,
         kelvinRange = kelvinRange,
         evRange = if (s.pro) 0f..0f else evRange,
         follows = follows(s),

@@ -59,6 +59,7 @@ import com.ultracam.look.rec709Table
 import com.ultracam.raw.microphone
 import com.ultracam.raw.RawRecorder
 import com.ultracam.ui.lutsOf
+import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.log2
 import kotlin.math.max
@@ -227,6 +228,8 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
     private val lights = ArrayDeque<Double>()
     private val scales = mutableMapOf<Curve?, DoubleArray>()
     private var shownCaps: Any? = null
+    /** [RawDeveloper.room] of the viewfinder's picture. */
+    private var room = 1f
     /** The curve of the pictures that arrive, which after a change is the old one for a moment. */
     private var shownCurve: Curve? = null
     private var viewfinder: Viewfinder? = null
@@ -600,7 +603,7 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
             furthestMm = zoomMm
         }
         memory.edit { putString("settings", s.toText()) }
-        _state.update { it.copy(settings = s, caps = camera.info.caps(s, shownLift(s), shownCurve), secondsLeft = secondsLeft(s), zoom = zoomOf(s)) }
+        _state.update { it.copy(settings = s, caps = camera.info.caps(s, shownLift(s, room), shownCurve), secondsLeft = secondsLeft(s), zoom = zoomOf(s)) }
 
         val size = camera.info.previewSize(s)
         viewfinder = viewfinder(s, stage()?.part ?: 1f)
@@ -804,7 +807,7 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
         lastResult = null
         val chosen = s.copy(lens = next.lens)
         memory.edit { putString("settings", chosen.toText()) }
-        _state.update { it.copy(settings = chosen, caps = camera(chosen).info.caps(chosen, shownLift(chosen), shownCurve)) }
+        _state.update { it.copy(settings = chosen, caps = camera(chosen).info.caps(chosen, shownLift(chosen, room), shownCurve)) }
         focus.touch(null, lock = false, nowMs = 0)
         focus.restart(now)
         viewfinder = viewfinder(chosen, 1f)
@@ -935,8 +938,10 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
         val burnt = camera(s).info.burnt(s)
         if (burnt == worn) return
         worn = burnt
-        ((recorder as? EncodedRecorder)?.developer ?: (recorder as? ProresRecorder)?.developer)?.wear(look(s) ?: return)
+        developer?.wear(look(s) ?: return)
     }
+
+    private val developer get() = (recorder as? EncodedRecorder)?.developer ?: (recorder as? ProresRecorder)?.developer
 
     private fun noise(s: CameraSettings) = { gain: Double -> sensorNoise(Build.MODEL, s.lens.cameraId, sensorMode(s)?.twoGains == true, gain) }
 
@@ -1099,11 +1104,12 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
         if (!recording) calm = now - stirredAtMs > 1000
     }
 
-    /** In quarters of a stop, because the interface doesn't have to follow every small change. */
-    private fun shownLift(s: CameraSettings): Float {
+    /** In quarters of a stop, because the interface doesn't have to follow every small change. Only false colour needs it closer. */
+    private fun shownLift(s: CameraSettings, room: Float = 1f): Float {
         val exposure = exposure(s)
         val sensorIso = sensorIso(s, exposure)
-        return 2f.pow(floor(log2(exposure.iso / sensorIso.toFloat() * expectedLift(s, sensorIso)) * 4) / 4)
+        val steps = if (Aid.FALSE_COLOUR in s.aids) 16 else 4
+        return 2f.pow(floor(log2(exposure.iso / sensorIso.toFloat() * expectedLift(s, sensorIso) * room) * steps) / steps)
     }
 
     private fun sensorIso(s: CameraSettings, exposure: Exposure, brightest: Double = this.brightest.at(exposure.light)) = camera(s).info.sensorIso(s, exposure.iso, lifts(s)?.newest ?: 1f, brightest)
@@ -1130,6 +1136,11 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
 
         var changes = turned || brightestChanged
         brightestChanged = false
+        val roomNow = developer?.takeIf { asked.fromRaw }?.room ?: 1f
+        if (abs(log2(roomNow / room)) > 0.05f) {
+            room = roomNow
+            changes = true
+        }
         if (result[CaptureResult.SENSOR_SENSITIVITY]?.let { lifts(s)?.learn(it, cameraLift(result)) } == true) changes = true
         if (s.iso != null && iso.advance(s.iso, now)) changes = true
         val gently = recording && !focus.touchedSince(now - 2_000)
@@ -1144,7 +1155,7 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
 
     private fun showExposure(s: CameraSettings) {
         sendRequest()
-        val lift = shownLift(s)
+        val lift = shownLift(s, room)
         val shown = Triple(s, lift, shownCurve)
         if (shownCaps != shown) {
             shownCaps = shown
@@ -1185,7 +1196,7 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
         findsHeads = can
         cameras = cameras.mapValues { (_, camera) -> camera.copy(info = camera.info.copy(follows = follows(camera.faceMode, can))) }
         val s = _state.value.settings ?: return
-        _state.update { it.copy(caps = camera(s).info.caps(s, shownLift(s), shownCurve)) }
+        _state.update { it.copy(caps = camera(s).info.caps(s, shownLift(s, room), shownCurve)) }
     }
 
     /** Moves focus along with a face and freezes it when that was asked for. */

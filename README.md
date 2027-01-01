@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>A cinema camera app (tuned for the OPPO Find X9 Ultra).</b><br>
-  ProRes, APV 4:2:2, RAW video and open gate, developed from the sensor's own data while you film.
+  ProRes, hardware-accelerated APV 4:2:2, RAW video and open gate, developed from the sensor's own data while you film.
 </p>
 
 <p align="center">
@@ -35,7 +35,7 @@ This is about **video**. UltraCam doesn't take photos.
 | | UltraCam | Stock camera |
 |---|---|---|
 | **ProRes** | 422 LT, 422, 422 HQ, 4444 and RAW | Not listed by OPPO |
-| **APV 4:2:2 10-bit** | Yes, on the phone's hardware encoder | Not listed by OPPO |
+| **APV 4:2:2 10-bit** | Yes, **hardware accelerated** by the phone's own APV encoder | Not listed by OPPO |
 | **RAW video** | CinemaDNG, ProRes RAW and compressed UCRAW | Not listed by OPPO |
 | **Open gate** | The full 4:3 sensor, on every lens | Not listed by OPPO |
 | **Log** | O-Log2 and ARRI LogC3 | O-Log2 |
@@ -57,7 +57,7 @@ This is about **video**. UltraCam doesn't take photos.
 |---|---|---|
 | H.264 | 8-bit | 150 Mb/s |
 | HEVC | 8-bit or 10-bit | 180 Mb/s |
-| APV | 10-bit 4:2:2 | 600 Mb/s |
+| APV (hardware accelerated) | 10-bit 4:2:2 | 600 Mb/s |
 | ProRes 422 LT / 422 / 422 HQ | 10-bit 4:2:2 | 328 / 471 / 707 Mb/s |
 | ProRes 4444 | 4:4:4, interpolated from RAW | 1061 Mb/s |
 | ProRes RAW | Sensor data | Varies |
@@ -115,7 +115,7 @@ These mode numbers belong to this phone and its current software. They don't car
 Many players stutter on APV, can't open ProRes, and show log as a flat grey picture. UltraCam's own gallery is built for these files.
 
 **Watch**
-- Plays H.264, HEVC, APV on the hardware decoder, all five kinds of ProRes, and UCRAW with its sound
+- Plays H.264, HEVC and APV (all hardware accelerated), all five kinds of ProRes, and UCRAW with its sound
 - Shows log clips through Rec.709 or any of your LUTs, without changing the file
 - Double tap to magnify and check focus, swipe to go to the next clip, drag the timeline to scrub
 

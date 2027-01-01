@@ -80,7 +80,7 @@ data class LensCaps(
     val burnt: String? = null,
     /** The curve of the viewfinder's picture. The interface has to turn a log one into a look; REC709 and null show right by themselves. */
     val viewCurve: Curve? = null,
-    /** The highest value, 0..1, that the sensor can fill in the viewfinder's log picture; 1 without log. */
+    /** The value, 0..1, of white in the viewfinder's log picture where the sensor can't tell anything brighter apart; 1 without log. */
     val clipCode: Float = 1f,
     /** Null when the camera can't be told a colour temperature. */
     val kelvinRange: IntRange? = null,

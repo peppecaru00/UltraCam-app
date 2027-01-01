@@ -34,6 +34,7 @@ internal fun toRec709(log: Curve?) = if (log == Curve.LOGC3) AWG3_TO_REC709 else
 class Shading(private val luts: Luts) {
     private var last: Pair<List<Any?>, RuntimeShader?> = emptyList<Any?>() to null
     private var effect: RenderEffect? = null
+    private var white = 1f
     private var gain = 1f
 
     /**
@@ -50,9 +51,15 @@ class Shading(private val luts: Luts) {
         val looks = log != null && Aid.FALSE_COLOUR !in drawn
         val lut = log?.takeIf { looks }?.let { luts.load(look, it) }
         val rec709 = looks && look == LOOK_REC709
-        val wanted = listOf(rec709, lut, curve, drawn, source, clipCode, dataSpace)
-        if (wanted != last.first) {
-            last = wanted to if (!rec709 && lut == null && drawn.isEmpty() && curve != Curve.REC709) null else create(rec709, lut, curve, drawn, source, clipCode, dataSpace)
+        val wanted = listOf(rec709, lut, curve, drawn, source, dataSpace)
+        if (wanted != last.first || clipCode != white) {
+            if (wanted != last.first) last = wanted to if (!rec709 && lut == null && drawn.isEmpty() && curve != Curve.REC709) null else create(rec709, lut, curve, drawn, source, dataSpace)
+            white = clipCode
+            last.second?.let {
+                // Rounding to 8 bits may leave the brightest value one code lower.
+                it.setFloatUniform("full", if (log != null) clipCode - 1.5f / 255 else 0.99f)
+                it.setFloatUniform("nearlyFull", if (log != null) log.code(log.light(clipCode.toDouble()) / 2.0.pow(1 / 3.0)).toFloat() else 0.97f)
+            }
             show()
         }
         return effect
@@ -73,7 +80,7 @@ class Shading(private val luts: Luts) {
         }
     }
 
-    private fun create(rec709: Boolean, lut: Lut?, curve: Curve?, aids: Set<Aid>, source: Source, clipCode: Float, dataSpace: Int): RuntimeShader {
+    private fun create(rec709: Boolean, lut: Lut?, curve: Curve?, aids: Set<Aid>, source: Source, dataSpace: Int): RuntimeShader {
         val log = curve.takeIf { it != Curve.REC709 }
         val clip = source != Source.VIEWFINDER
         // Android takes a log clip for BT.2020 with the transfer function of sRGB. It converts a picture only when it knows
@@ -94,9 +101,6 @@ class Shading(private val luts: Luts) {
             choices.entries.joinToString("") { (name, on) -> "const bool $name = $on;\n" } +
                 "const float3x3 TO_REC709 = ${toRec709.agsl()};\nconst float3x3 FROM_REC709 = ${toRec709.inverse().agsl()};\n" + SHADER,
         )
-        // Rounding to 8 bits may leave the brightest value one code lower.
-        shader.setFloatUniform("full", if (log != null) clipCode - 1.5f / 255 else 0.99f)
-        shader.setFloatUniform("nearlyFull", if (log != null) log.code(log.light(clipCode.toDouble()) / 2.0.pow(1 / 3.0)).toFloat() else 0.97f)
         shader.setFloatUniform("pixel", Resources.getSystem().displayMetrics.density / 3)
         if (lut != null) {
             shader.setInputBuffer("table", BitmapShader(lut.entries, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { filterMode = BitmapShader.FILTER_MODE_NEAREST })
@@ -197,8 +201,10 @@ float3 lut(float3 c) {
 // The bands of ARRI's cameras: middle grey is green, skin pink, what is about to be lost purple or blue and yellow or red.
 float3 falseColour(float3 code) {
     float top = max(code.r, max(code.g, code.b));
-    if (top >= full) return float3(0.9, 0.05, 0.05);
-    if (top >= nearlyFull) return float3(1, 0.9, 0.1);
+    float low = min(code.r, min(code.g, code.b));
+    // A log picture is lost where it is flat, and that is always white. The blue of a clear sky gets as high long before.
+    if (LOG ? low >= full && top - low < 3.5 / 255 : top >= full) return float3(0.9, 0.05, 0.05);
+    if ((LOG ? low : top) >= nearlyFull) return float3(1, 0.9, 0.1);
     float grey = dot(code, float3(0.2126, 0.7152, 0.0722));
     float2 dark = float2(0.025, 0.04);
     float2 middle = float2(0.38, 0.42);

@@ -31,6 +31,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import kotlin.math.hypot
 import kotlin.math.log2
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 
@@ -260,6 +261,9 @@ internal class RawDeveloper(
     /** Pixels from one RAW row to the next. */
     private var stride = 0
     private var neutral = DoubleArray(0)
+    /** See the function of that name. */
+    @Volatile var room = 1f
+        private set
     private var toSrgb: IntArray? = null
     private var matrix = FloatArray(9)
     /** To the Rec.709 colours that the viewfinder's shader takes for other looks than ours. */
@@ -405,6 +409,7 @@ internal class RawDeveloper(
         if (!now.contentEquals(neutral) || !camera.contentEquals(toSrgb)) {
             if (neutral.isEmpty() || (camera == null) != (toSrgb == null)) Log.i(TAG, "colours from the ${if (camera == null) "calibration" else "camera's own matrix"}")
             neutral = now
+            room = room(now)
             toSrgb = camera
             matrix = camera?.let(::toBt2020) ?: toBt2020(lights, now)
             viewMatrix = toSrgb(matrix)
@@ -518,6 +523,12 @@ internal class RawDeveloper(
         }
     }
 }
+
+/**
+ * How many times brighter than what fills the sensor's green a white surface can still get: red and blue have some room left then and tell how
+ * bright green would have been, see most in developer.cpp.
+ */
+internal fun room(neutral: DoubleArray) = (neutral.max() / max(neutral[0], neutral[2])).toFloat()
 
 /**
  * For [NativeDeveloper.develop]. [neutral] is what a grey surface looks like to the sensor, [peak] the light of its brightest
