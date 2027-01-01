@@ -26,16 +26,16 @@ internal data class Area(val left: Float, val top: Float, val right: Float, val 
 
 /**
  * Which part of the sensor the viewfinder shows, the largest of its shape in the middle, and how it lies on the screen.
- * When it is zoomed only [part] of that is left in each direction. [turn] is the clockwise turn that makes the sensor's picture upright.
+ * [turn] is the clockwise turn that makes the sensor's picture upright.
  * shortcut: ignores that the camera's own video stabilization cuts the edges, so there a mark can be off by 7 % of the picture; measure
  * on the phone whether its viewfinder is cut too, then make [shown] smaller.
  */
-internal class Viewfinder(sensorWidth: Int, sensorHeight: Int, picture: FrameSize, private val turn: Int, private val mirrored: Boolean, part: Float = 1f) {
+internal class Viewfinder(sensorWidth: Int, sensorHeight: Int, picture: FrameSize, private val turn: Int, private val mirrored: Boolean) {
     private val shown = run {
         val scale = min(sensorWidth.toFloat() / picture.width, sensorHeight.toFloat() / picture.height)
         val left = (sensorWidth - picture.width * scale) / 2
         val top = (sensorHeight - picture.height * scale) / 2
-        Area(left, top, sensorWidth - left, sensorHeight - top).scaled(part)
+        Area(left, top, sensorWidth - left, sensorHeight - top)
     }
 
     fun toSensor(spot: Spot): Point {

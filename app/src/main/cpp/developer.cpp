@@ -22,12 +22,11 @@ public:
 
     ~OpenClDeveloper() override {
         looked();
-        if (queue) api.clFinish(queue); // somebody else gets the memory
+        if (queue) api.clFinish(queue);
         if (map) api.clReleaseMemObject(map);
-        if (chip) for (const Picture &p : lent) { chip->giveBack(p.luma, kLuma, size_t(width), size_t(height)); chip->giveBack(p.chroma, kChroma, size_t(width) / 2, size_t(height)); }
         for (const cl::Memory memory : memories) api.clReleaseMemObject(memory);
         for (const auto &s : slots.all) if (s->memory) api.clReleaseMemObject(s->memory);
-        for (const cl::Kernel work : {taking, bright, tinted, give, halve, shrink, search, refine, polish, agree, settle, blend, gather, calm, compare, raise, calmer, ease, look}) if (work) api.clReleaseKernel(work);
+        for (const cl::Kernel work : {taking, bright, tinted, give, halve, shrink, search, refine, polish, agree, settle, blend, gather, calm, compare, raise, calmer, ease}) if (work) api.clReleaseKernel(work);
     }
 
     const char *prepare() {
@@ -38,7 +37,7 @@ public:
             (shape.table.empty() ? "" : define("LOOK", shape.tablePoints)) + (packs() ? define("ACROSS", shape.outWidth / 16) + define("HEIGHT", shape.outHeight) + define("BLOCKS", blocks()) : ""), shape.patient)) return problem;
         cl::Int e;
         const auto find = [&](cl::Kernel &work, const char *name) { return (work = api.clCreateKernel(program, name, &e)) != nullptr; };
-        if (!find(give, "give") || !find(look, "peek")) return "no kernel";
+        if (!find(give, "give")) return "no kernel";
         if (packs()) {
             if (shape.outWidth % 16 || !find(bright, "brightness8") || !find(tinted, "colours8")) return "no kernel";
             std::vector<cl::Int4> where;
@@ -53,6 +52,7 @@ public:
             cl::ImageDesc cube = {}; cube.type = cl::kImage3d; cube.width = cube.height = cube.depth = size_t(shape.tablePoints);
             if (!(table = keep(api.clCreateImage(context, cl::kReadOnly | cl::kCopyHostPointer, &format, &cube, points.data(), &e)))) return "no memory for the look";
         }
+        const auto picture = [&](Picture &p) { return (p.luma = image(cl::kR, cl::kUnorm16, width, height)) && (p.chroma = image(cl::kRg, cl::kUnorm16, width / 2, height)); };
         if ((shape.clean || !shape.ahead) && !picture(fresh)) return "no memory";
         if (quick()) {
             if (!find(halve, "halve") || !find(gather, "gather") || !find(calmer, "calmer") || !find(ease, "ease")) return "no kernel";
@@ -62,8 +62,7 @@ public:
         if (!shape.follow()) return nullptr;
         if (!find(halve, "halve") || !find(shrink, "shrink") || !find(search, "search") || !find(refine, "refine") || !find(polish, "polish") || (shape.clean && (!find(agree, "agree") || !find(settle, "settle") || !find(blend, "blend")))) return "no kernel";
         pictures.resize(size_t(shape.ahead) + 2);
-        if (shape.later) missing = int(pictures.size());
-        else for (Picture &p : pictures) if (!picture(p)) return "no memory";
+        for (Picture &p : pictures) if (!picture(p)) return "no memory";
         for (Traces &h : traces) { // What is read between points for every pixel has half floats: the chip is faster with them.
             if ((shape.clean && (!(h.ages = image(cl::kR, cl::kUnorm8, width / 2, height)) || !(h.settled = image(cl::kRgba, cl::kHalf, up(16), down(16))))) || !(h.half = image(cl::kR, cl::kUnorm16, up(2), down(2))) || !(h.quarter = image(cl::kR, cl::kUnorm16, up(4), down(4))) ||
                 !(h.sixteenth = image(cl::kR, cl::kUnorm16, up(16), down(16)))) return "no memory";
@@ -108,12 +107,6 @@ public:
         if (!looked()) return "the graphics chip refused a picture";
         turn++;
         const Traces &old = traces[(turn + 1) % 2], &now = traces[turn % 2];
-        if (shape.follow() && shape.later) for (const int back : {0, 1}) {
-            Picture &p = pictures[size_t(turn + int(pictures.size()) - back) % pictures.size()];
-            if (p.luma) continue;
-            if (!picture(p)) return "no memory";
-            missing--;
-        }
         const Picture &before = done(1), &clean = done(0), &developed = shape.clean ? fresh : clean;
         cl::Int e = run<4>(kernel, size_t(width) / 2, shape.glance ? size_t(height) : size_t(height) * size_t(scale) / 2, raw, look.stride, size, developed.luma, developed.chroma, look.left, look.top, look.black, look.uneven, most,
                         gains, rows[0], rows[1], rows[2], map, place, shot, floors, shape.follow() ? now.half : developed.luma, shape.clean ? seen : developed.luma); // the last two are left alone unless they are needed
@@ -187,11 +180,6 @@ public:
         return api.clEnqueueWriteImage(queue, table, 1, origin, region, 0, 0, points.data(), 0, nullptr, nullptr) ? "no memory for the look" : nullptr;
     }
 
-    void reserve() override {
-        chip->reserve(kLuma, size_t(width), size_t(height), missing);
-        chip->reserve(kChroma, size_t(width) / 2, size_t(height), missing);
-    }
-
     const std::vector<cl::Float4> &motion() override {
         looked();
         return moves;
@@ -204,25 +192,10 @@ public:
 
     bool reached(cl::Event mark) override { return mark && !(api.clWaitForEvents(1, &mark) | api.clReleaseEvent(mark)); }
 
-    const char *store(int back, AHardwareBuffer *picture, const float *warps, int count, bool plain, float covers) override {
+    const char *store(int back, AHardwareBuffer *picture, const float *warps, int count, bool plain) override {
         const Shared *out = share(picture, shape.layout);
         if (!out) return "a picture can't be shared with the graphics chip";
-        return write(back, *out, warps, count, plain, covers);
-    }
-
-    const char *peek(int back, const float *warps, int count, int w, int h, uint8_t *into) override {
-        if (back < 0 || back > shape.ahead || back >= turn || (warps && (count < 1 || count > kMostWarps))) return "there is no picture yet";
-        if (smallWidth != w || smallHeight != h) small = image(cl::kRgba, cl::kUnorm8, size_t(smallWidth = w), size_t(smallHeight = h));
-        if (!small) return "no memory";
-        const cl::Memory bends = bend(warps, count);
-        if (!bends) return "no memory";
-        const Picture &from = done(back);
-        const cl::Int bands = warps ? count - 1 : 0, still = !warps;
-        const cl::Float2 step = {{shape.outWidth / float(w), shape.outHeight / float(h)}};
-        const cl::Int e = run(look, size_t(w), size_t(h), from.luma, from.chroma, bends, bands, bands / cl::Float(height), still, small, step);
-        api.clReleaseMemObject(bends);
-        const size_t origin[3] = {}, region[3] = {size_t(w), size_t(h), 1};
-        return e || api.clEnqueueReadImage(queue, small, 1, origin, region, 0, 0, into, 0, nullptr, nullptr) ? "the graphics chip refused a picture" : nullptr;
+        return write(back, *out, warps, count, plain);
     }
 
     const char *pack(int back, const float *warps, int count, Coefficients &into) override {
@@ -255,24 +228,19 @@ private:
     int blocks() const { return shape.layout == Layout::PRORES_FULL ? 12 : 8; }
     size_t packedBytes() const { return size_t(shape.outWidth) / 16 * (size_t(shape.outHeight + 15) / 16) * size_t(blocks()) * 128; }
 
-    /** A new one for every picture: the chip looks at constants before their turn, and to wait for it would leave it without work. The chip keeps it as long as it needs it. */
-    cl::Memory bend(const float *warps, int count) {
-        cl::Float4 rows[3 * kMostWarps] = {};
-        if (warps) for (int i = 0; i < 9 * count; i++) rows[i / 3].s[i % 3] = warps[i];
-        cl::Int e;
-        return api.clCreateBuffer(context, cl::kReadOnly | cl::kCopyHostPointer, sizeof rows, rows, &e);
-    }
-
     /** Without waiting for the chip when only it goes on with the picture. */
-    const char *write(int back, const Shared &to, const float *warps, int count, bool plain = false, cl::Float covers = 1) {
+    const char *write(int back, const Shared &to, const float *warps, int count, bool plain = false) {
         const Shared *out = &to;
         const bool sideways = shape.turn % 2, screen = shape.layout == Layout::RGBA;
         const cl::Int w = shape.outWidth, h = shape.outHeight, still = !warps;
         if (back < 0 || back > shape.ahead || back >= turn || out->width < (sideways ? h : w) || out->height < (sideways ? w : h)) return "the picture doesn't fit";
         if (warps && (count < 1 || count > kMostWarps)) return "there are too many warps";
-        const cl::Memory bends = bend(warps, count);
-        if (!bends) return "no memory";
+        cl::Float4 rows[3 * kMostWarps] = {};
+        if (warps) for (int i = 0; i < 9 * count; i++) rows[i / 3].s[i % 3] = warps[i];
+        // A new one for every picture: the chip looks at constants before their turn, and to wait for it would leave it without work.
         cl::Int e = 0;
+        const cl::Memory bends = api.clCreateBuffer(context, cl::kReadOnly | cl::kCopyHostPointer, sizeof rows, rows, &e);
+        if (!bends) return "no memory";
         const cl::Int bands = warps ? count - 1 : 0;
         const cl::Float bandsPerLine = bands / float(height);
         const Picture &from = done(back);
@@ -281,19 +249,13 @@ private:
         size_t tall = across % 8 ? 0 : 64;
         while (tall && lines % tall) tall -= 8;
         const auto start = [&](const auto &...last) {
-            return screen ? runIn(8, tall, give, across, lines, from.luma, from.chroma, bends, bands, bandsPerLine, still, out->memory, out->stride, w, h, covers, last...)
-                : run(give, across, lines, from.luma, from.chroma, bends, bands, bandsPerLine, still, out->memory, out->stride, out->chromaStart, out->chromaStride, covers, last...);
+            return screen ? runIn(8, tall, give, across, lines, from.luma, from.chroma, bends, bands, bandsPerLine, still, out->memory, out->stride, w, h, last...)
+                : run(give, across, lines, from.luma, from.chroma, bends, bands, bandsPerLine, still, out->memory, out->stride, out->chromaStart, out->chromaStride, last...);
         };
         const auto eased = [&](const auto &...last) { return quick() ? start(last..., part, rest) : start(last...); };
         e |= table ? eased(table, cl::Int(plain)) : eased();
-        api.clReleaseMemObject(bends);
+        api.clReleaseMemObject(bends); // the chip keeps it as long as it needs it
         return api.clFlush(queue) || e ? "the graphics chip refused a picture" : nullptr;
-    }
-
-    bool picture(Picture &p) {
-        p = {chip->picture(kLuma, size_t(width), size_t(height)), chip->picture(kChroma, size_t(width) / 2, size_t(height))};
-        lent.push_back(p);
-        return p.luma && p.chroma;
     }
 
     /** The finished picture [back] before the newest. */
@@ -372,8 +334,6 @@ private:
     /** From here on the details of a block fix its movement. */
     static constexpr float kFirm = 2e-5f;
 
-    static constexpr cl::ImageFormat kLuma = {cl::kR, cl::kUnorm16}, kChroma = {cl::kRg, cl::kUnorm16};
-
     const Shape shape;
     const int width, height, scale;
     /** Only for [pack]. */
@@ -382,7 +342,7 @@ private:
     cl::Kernel bright = nullptr, tinted = nullptr;
     /** Only for [take]. */
     cl::Kernel taking = nullptr;
-    cl::Kernel give = nullptr, halve = nullptr, shrink = nullptr, search = nullptr, refine = nullptr, polish = nullptr, agree = nullptr, settle = nullptr, blend = nullptr, gather = nullptr, calm = nullptr, compare = nullptr, raise = nullptr, calmer = nullptr, ease = nullptr, look = nullptr;
+    cl::Kernel give = nullptr, halve = nullptr, shrink = nullptr, search = nullptr, refine = nullptr, polish = nullptr, agree = nullptr, settle = nullptr, blend = nullptr, gather = nullptr, calm = nullptr, compare = nullptr, raise = nullptr, calmer = nullptr, ease = nullptr;
     /** How most of the picture moved last time: the median of the blocks with details. */
     cl::Float2 guess() {
         cl::Float2 most{};
@@ -408,17 +368,11 @@ private:
         learned = true;
     }
 
-    /** Everything there is, to be released at the end, and what the chip gets back. */
+    /** Everything there is, to be released at the end. */
     std::vector<cl::Memory> memories;
-    std::vector<Picture> lent;
-    /** So many of [pictures] have no memory yet. */
-    std::atomic<int> missing = 0;
     cl::Memory table = nullptr, map = nullptr, copy = nullptr;
     int mapWidth = 0;
     std::vector<float> mapped;
-    /** What [peek] made last. */
-    cl::Memory small = nullptr;
-    int smallWidth = 0, smallHeight = 0;
     size_t copyBytes = 0;
     Picture fresh;
     std::vector<Picture> pictures;
@@ -454,8 +408,8 @@ std::unique_ptr<Developer> Developer::create(Shape shape, std::string &problem) 
 /** Throws IllegalStateException when the phone can't do this. */
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_ultracam_camera_NativeDeveloper_create(JNIEnv *env, jobject, jint width, jint height, jint outWidth, jint outHeight, jint scale, jboolean glance, jint redX, jint redY, jint curve,
-                                                jint layout, jint turn, jint clean, jint strength, jint ahead, jboolean later, jboolean patient, jfloatArray table, jint tablePoints) {
-    Shape shape{width, height, outWidth, outHeight, scale, bool(glance), redX, redY, curve, Layout(layout), turn, clean, strength, ahead, bool(later), bool(patient), {}, tablePoints};
+                                                jint layout, jint turn, jint clean, jint strength, jint ahead, jboolean patient, jfloatArray table, jint tablePoints) {
+    Shape shape{width, height, outWidth, outHeight, scale, bool(glance), redX, redY, curve, Layout(layout), turn, clean, strength, ahead, bool(patient), {}, tablePoints};
     std::string problem;
     if (table) {
         shape.table.resize(size_t(env->GetArrayLength(table)));
@@ -494,27 +448,6 @@ Java_com_ultracam_camera_NativeDeveloper_develop(JNIEnv *env, jobject, jlong dev
     return problem ? env->NewStringUTF(problem) : nullptr;
 }
 
-extern "C" JNIEXPORT jstring JNICALL Java_com_ultracam_camera_NativeDeveloper_wear(JNIEnv *env, jobject, jlong developer, jfloatArray table) {
-    std::vector<float> look(size_t(env->GetArrayLength(table)));
-    env->GetFloatArrayRegion(table, 0, jsize(look.size()), look.data());
-    const char *problem = reinterpret_cast<Developer *>(developer)->wear(look);
-    return problem ? env->NewStringUTF(problem) : nullptr;
-}
-
-extern "C" JNIEXPORT void JNICALL Java_com_ultracam_camera_NativeDeveloper_reserve(JNIEnv *, jobject, jlong developer) {
-    reinterpret_cast<Developer *>(developer)->reserve();
-}
-
-extern "C" JNIEXPORT void JNICALL Java_com_ultracam_camera_NativeDeveloper_tidy(JNIEnv *, jobject) {
-    for (const bool patient : {false, true}) Chip::get(patient).tidy();
-}
-
-extern "C" JNIEXPORT void JNICALL Java_com_ultracam_camera_NativeDeveloper_keepIn(JNIEnv *env, jobject, jstring folder) {
-    const char *path = env->GetStringUTFChars(folder, nullptr);
-    Chip::folder() = path;
-    env->ReleaseStringUTFChars(folder, path);
-}
-
 extern "C" JNIEXPORT jlong JNICALL Java_com_ultracam_camera_NativeDeveloper_mark(JNIEnv *, jobject, jlong developer) {
     return reinterpret_cast<jlong>(reinterpret_cast<Developer *>(developer)->mark());
 }
@@ -529,6 +462,13 @@ Java_com_ultracam_camera_NativeDeveloper_take(JNIEnv *env, jobject, jlong develo
     return problem ? env->NewStringUTF(problem) : nullptr;
 }
 
+extern "C" JNIEXPORT jstring JNICALL Java_com_ultracam_camera_NativeDeveloper_wear(JNIEnv *env, jobject, jlong developer, jfloatArray table) {
+    std::vector<float> look(size_t(env->GetArrayLength(table)));
+    env->GetFloatArrayRegion(table, 0, jsize(look.size()), look.data());
+    const char *problem = reinterpret_cast<Developer *>(developer)->wear(look);
+    return problem ? env->NewStringUTF(problem) : nullptr;
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_ultracam_camera_NativeDeveloper_forget(JNIEnv *, jobject, jlong developer) {
     reinterpret_cast<Developer *>(developer)->forget();
 }
@@ -538,23 +478,12 @@ extern "C" JNIEXPORT void JNICALL Java_com_ultracam_camera_NativeDeveloper_motio
     env->SetFloatArrayRegion(into, 0, std::min(env->GetArrayLength(into), jsize(moves.size() * 4)), reinterpret_cast<const jfloat *>(moves.data()));
 }
 
-extern "C" JNIEXPORT jstring JNICALL Java_com_ultracam_camera_NativeDeveloper_store(JNIEnv *env, jobject, jlong developer, jint back, jobject picture, jfloatArray warps, jboolean plain, jfloat share) {
+extern "C" JNIEXPORT jstring JNICALL Java_com_ultracam_camera_NativeDeveloper_store(JNIEnv *env, jobject, jlong developer, jint back, jobject picture, jfloatArray warps, jboolean plain) {
     float w[9 * kMostWarps];
     const jsize count = warps ? env->GetArrayLength(warps) : 0;
     if (warps) env->GetFloatArrayRegion(warps, 0, std::min(count, jsize(std::size(w))), w);
-    const char *problem = reinterpret_cast<Developer *>(developer)->store(back, AHardwareBuffer_fromHardwareBuffer(env, picture), warps ? w : nullptr, count / 9, plain, share);
+    const char *problem = reinterpret_cast<Developer *>(developer)->store(back, AHardwareBuffer_fromHardwareBuffer(env, picture), warps ? w : nullptr, count / 9, plain);
     return problem ? env->NewStringUTF(problem) : nullptr;
-}
-
-extern "C" JNIEXPORT jstring JNICALL Java_com_ultracam_camera_NativeDeveloper_peek(JNIEnv *env, jobject, jlong developer, jint back, jfloatArray warps, jint width, jint height, jbyteArray into) {
-    if (width < 1 || height < 1 || env->GetArrayLength(into) != width * height * 4) return env->NewStringUTF("the picture doesn't fit");
-    float w[9 * kMostWarps];
-    const jsize count = warps ? env->GetArrayLength(warps) : 0;
-    if (warps) env->GetFloatArrayRegion(warps, 0, std::min(count, jsize(std::size(w))), w);
-    std::vector<uint8_t> pixels(size_t(width) * size_t(height) * 4);
-    if (const char *problem = reinterpret_cast<Developer *>(developer)->peek(back, warps ? w : nullptr, count / 9, width, height, pixels.data())) return env->NewStringUTF(problem);
-    env->SetByteArrayRegion(into, 0, jsize(pixels.size()), reinterpret_cast<const jbyte *>(pixels.data()));
-    return nullptr;
 }
 
 /** Adds the developed picture [back] before the newest to [clip], [steps] pictures after the one before it. Null, or what went wrong. */
