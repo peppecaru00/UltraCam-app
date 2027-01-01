@@ -1,0 +1,265 @@
+<resources>
+    <string name="app_name">UltraCam</string>
+
+    <!-- Permissions -->
+    <string name="permission_title">UltraCam needs your camera and microphone</string>
+    <string name="permission_camera">Camera</string>
+    <string name="permission_camera_why">To show the picture and record it.</string>
+    <string name="permission_microphone">Microphone</string>
+    <string name="permission_microphone_why">To record sound with the video.</string>
+    <string name="permission_allow">Allow access</string>
+    <string name="permission_denied">Access is turned off. Turn it on in the app\'s settings, under Permissions.</string>
+    <string name="permission_settings">Open settings</string>
+
+    <string name="folder_why">Tap “Use this folder” so UltraCam can save RAW clips there.</string>
+
+    <!-- Values -->
+    <string name="shutter">Shutter</string>
+    <string name="iso">ISO</string>
+    <string name="iso_best">%1$s, least noise</string>
+    <string name="iso_smooth">Smooth ISO dial</string>
+    <string name="iso_dial_smooth">Smooth</string>
+    <string name="iso_dial_classic">Classic</string>
+    <string name="focus">Focus</string>
+    <string name="white_balance">White balance</string>
+    <string name="white_balance_short">WB</string>
+    <string name="auto">Auto</string>
+    <string name="auto_badge">A</string>
+    <string name="focus_fixed">Fixed</string>
+    <string name="focus_centre">Centre</string>
+    <string name="focus_spot">Spot</string>
+    <string name="focus_manual">Manual</string>
+    <string name="no_value">–</string>
+    <string name="state_automatic">%1$s, automatic</string>
+    <string name="state_manual">%1$s, manual</string>
+    <string name="dial_of">%1$s dial</string>
+    <string name="shutter_value">%1$s second, %2$s</string>
+    <string name="open_dial">open dial</string>
+    <string name="close_dial">close dial</string>
+
+    <string name="wb_auto">Auto</string>
+    <string name="wb_locked">Locked</string>
+    <string name="wb_daylight">Daylight</string>
+    <string name="wb_cloudy">Cloudy</string>
+    <string name="wb_tungsten">Tungsten</string>
+    <string name="wb_fluorescent">Neon</string>
+    <string name="wb_kelvin">Kelvin</string>
+    <string name="kelvin_value">%1$dK</string>
+    <string name="temperature">Temperature</string>
+    <string name="tint">Tint</string>
+    <string name="tint_green">Green %1$d</string>
+    <string name="tint_magenta">Magenta %1$d</string>
+
+    <!-- Lenses -->
+    <string name="zoom">Zoom</string>
+    <string name="zoom_value">%1$d millimetres</string>
+    <string name="lens_mm">mm</string>
+    <string name="lens_front">front</string>
+    <string name="lens_description">%1$d millimetre lens</string>
+    <string name="lens_front_description">Front camera, %1$d millimetres</string>
+
+    <!-- Format -->
+    <string name="format">Recording format</string>
+    <string name="codec">Codec</string>
+    <string name="codec_h264">H.264</string>
+    <string name="codec_hevc8">HEVC 8-bit</string>
+    <string name="codec_hevc10">HEVC 10-bit</string>
+    <string name="codec_apv">APV 4:2:2</string>
+    <string name="codec_hevc">HEVC</string>
+    <string name="codec_apv_short">APV</string>
+    <string name="codec_prores" translatable="false">ProRes</string>
+    <string name="prores_lt" translatable="false">LT</string>
+    <string name="prores_422" translatable="false">422</string>
+    <string name="prores_hq" translatable="false">HQ</string>
+    <string name="prores_4444" translatable="false">4444</string>
+    <string name="prores_raw" translatable="false">RAW</string>
+    <string name="codec_raw">CinemaDNG</string>
+    <string name="codec_ucraw">UCRAW</string>
+    <string name="quality">Quality</string>
+    <string name="lossless">Lossless</string>
+    <string name="fine">Fine</string>
+    <string name="small">Small</string>
+    <string name="curve">Curve</string>
+    <string name="olog2">O-Log2</string>
+    <string name="logc3">LogC3</string>
+    <string name="rec709">Rec.709</string>
+    <string name="dcg">DCG</string>
+    <string name="uncompressed">Uncompressed</string>
+    <string name="megabits">%1$d Mb/s</string>
+    <string name="torch">Torch</string>
+    <string name="noise_reduction">Denoise</string>
+    <string name="size">Size</string>
+    <string name="frame_rate">Frame rate</string>
+    <string name="microphones">Microphones</string>
+    <string name="stereo">Stereo</string>
+    <string name="untouched">Raw</string>
+    <string name="top">Top</string>
+    <string name="bottom">Bottom</string>
+    <string name="size_and_rate">%1$s, %2$d fps</string>
+    <string name="size_and_rate_dcg">%1$s, %2$d fps, DCG</string>
+    <string name="time_hours">%1$d h %2$d min</string>
+    <string name="time_minutes">%1$d min</string>
+    <string name="time_minutes_seconds">%1$d min %2$02d s</string>
+    <string name="time_seconds">%1$d s</string>
+    <string name="time_left">%1$s left</string>
+    <string name="left">left</string>
+    <string name="time_fits">Room for %1$s</string>
+    <string name="close">Close</string>
+
+    <!-- Stabilization -->
+    <string name="stabilization">Stabilizer</string>
+    <string name="on">On</string>
+    <string name="off">Off</string>
+    <string name="stabilization_optical">OIS</string>
+    <string name="stabilization_low">Low</string>
+    <string name="stabilization_mid">Mid</string>
+    <string name="stabilization_high">High</string>
+    <string name="not_available">None</string>
+
+    <!-- Viewfinder -->
+    <string name="viewfinder">Viewfinder</string>
+    <plurals name="faces">
+        <item quantity="one">%1$d face</item>
+        <item quantity="other">%1$d faces</item>
+    </plurals>
+    <string name="follow_next">Follow the next face</string>
+    <string name="focus_middle">Focus on the middle</string>
+    <string name="lock_middle">Focus on the middle and lock</string>
+    <string name="brighter">Brighter</string>
+    <string name="darker">Darker</string>
+    <string name="focus_point">Focus point</string>
+    <string name="focus_searching">Focusing</string>
+    <string name="focus_sharp">Sharp</string>
+    <string name="focus_blurred">Not sharp</string>
+    <string name="only_light">Measures light</string>
+    <string name="locked_state">%1$s, locked</string>
+    <string name="automatic_again">go back to automatic</string>
+    <string name="ev">EV</string>
+
+    <!-- View -->
+    <string name="view">View</string>
+    <string name="aids">Aids</string>
+    <string name="peaking">Peaking</string>
+    <string name="ev_reset">Exposure %1$s stops, set to 0</string>
+    <string name="false_colour">False colour</string>
+    <string name="grid">Grid</string>
+    <string name="follow">Follow</string>
+    <string name="follow_eyes">Eyes</string>
+    <string name="follow_face">Face</string>
+    <string name="follow_head">Head</string>
+    <string name="look">Look</string>
+    <string name="look_none">None</string>
+    <string name="lut">LUT</string>
+    <string name="burn_in">Burn in</string>
+    <string name="add_lut">Add LUT</string>
+    <string name="adding_lut">Adding LUT</string>
+    <string name="remove">Remove</string>
+    <string name="remove_lut">Remove %1$s</string>
+    <string name="remove_lut_now">Really remove %1$s</string>
+
+    <!-- Gallery -->
+    <string name="clips">Clips</string>
+    <string name="no_clips">No clips yet</string>
+    <string name="today">Today</string>
+    <string name="yesterday">Yesterday</string>
+    <string name="unreadable">Can\'t be read</string>
+    <string name="select">select</string>
+    <string name="clips_selected">%1$d selected</string>
+    <string name="clear_selection">Clear selection</string>
+    <string name="share">Share</string>
+    <string name="cant_share">CinemaDNG clips are folders, which can\'t be shared. Copy them to a computer with a cable.</string>
+    <string name="nothing_to_share_with">No app here can take this.</string>
+    <string name="delete">Delete</string>
+    <plurals name="delete_ask">
+        <item quantity="one">Delete this clip?</item>
+        <item quantity="other">Delete %1$d clips?</item>
+    </plurals>
+    <string name="delete_size">%1$s. This can\'t be undone.</string>
+    <string name="delete_size_at_least">More than %1$s. This can\'t be undone.</string>
+    <string name="delete_for_good">This can\'t be undone.</string>
+    <string name="keep">Keep</string>
+    <string name="deleting">Deleting</string>
+    <plurals name="not_deleted">
+        <item quantity="one">%1$d clip couldn\'t be deleted.</item>
+        <item quantity="other">%1$d clips couldn\'t be deleted.</item>
+    </plurals>
+    <string name="folder_needed">Only movies from this installation are listed.</string>
+    <string name="folder_allow">Show all clips</string>
+    <string name="folder_why_all">Tap “Use this folder” so UltraCam can show all clips in it.</string>
+
+    <!-- Player -->
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="previous_clip">Previous clip</string>
+    <string name="next_clip">Next clip</string>
+    <string name="position">Position</string>
+    <string name="position_of">%1$s of %2$s</string>
+    <string name="cant_play">This clip can\'t be played.</string>
+    <string name="cinemadng_opens">CinemaDNG opens in an editor on a computer.</string>
+    <string name="details">Details</string>
+    <string name="name">Name</string>
+    <string name="length">Length</string>
+    <string name="recorded">Recorded</string>
+    <string name="file_size">File size</string>
+    <string name="fps_value">%1$d fps</string>
+
+    <!-- Export -->
+    <string name="export">Export</string>
+    <string name="exports">Exports</string>
+    <string name="exporting">Exporting %1$d %%</string>
+    <string name="no_exports">No exports</string>
+    <plurals name="export_clips">
+        <item quantity="one">Export</item>
+        <item quantity="other">Export %1$d clips</item>
+    </plurals>
+    <string name="trim">Trim</string>
+    <string name="whole_clip">Whole clip</string>
+    <string name="start_here">Start here</string>
+    <string name="end_here">End here</string>
+    <string name="start_at">Start %1$s</string>
+    <string name="end_at">End %1$s</string>
+    <string name="from_to">%1$s to %2$s</string>
+    <string name="lut_curve">Curve of the LUT</string>
+    <string name="full">Full</string>
+    <string name="half">Half</string>
+    <string name="half_size">half size</string>
+    <string name="as_recorded">As recorded</string>
+    <string name="stops">%1$s EV</string>
+    <string name="waiting">Waiting</string>
+    <string name="cancelled">Cancelled</string>
+    <string name="export_failed">The export failed.</string>
+    <string name="saved_as">Saved as %1$s</string>
+    <string name="cancel_export">Cancel the export of %1$s</string>
+    <string name="repeat_export">Export %1$s again</string>
+    <string name="clear_finished">Clear finished</string>
+
+    <string name="percent">%1$d %%</string>
+
+    <!-- The glass camera screen -->
+    <string name="mode_normal">NORMAL</string>
+    <string name="mode_pro">PRO</string>
+    <string name="controls">Controls</string>
+    <string name="front_camera">Front camera</string>
+    <string name="back_camera">Back camera</string>
+    <string name="format_res">res</string>
+    <string name="format_fps">fps</string>
+
+    <!-- Recording -->
+    <string name="record_start">Start recording</string>
+    <string name="record_stop">Stop recording</string>
+    <string name="state_ready">Ready</string>
+    <string name="state_recording">Recording</string>
+    <string name="starting">Starting camera</string>
+    <string name="saving">Saving clip</string>
+    <string name="recorded_time">Recording time %1$s</string>
+    <string name="sound">Sound</string>
+    <string name="sound_level">Sound level %1$d percent</string>
+    <string name="clip_saved">Clip saved</string>
+    <string name="failed">The camera stopped working.</string>
+    <string name="try_again">Try again</string>
+    <string name="dismiss">Dismiss message</string>
+    <plurals name="dropped">
+        <item quantity="one">%1$d frame dropped</item>
+        <item quantity="other">%1$d frames dropped</item>
+    </plurals>
+</resources>

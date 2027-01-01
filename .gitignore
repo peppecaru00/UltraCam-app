@@ -1,0 +1,9 @@
+.gradle/
+.kotlin/
+build/
+.cxx/
+local.properties
+/notes/
+/FEATURES.md
+/FULL USER GUIDE for MotionCam*.pdf
+/.claude/
