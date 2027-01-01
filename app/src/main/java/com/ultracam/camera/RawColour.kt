@@ -39,7 +39,7 @@ private val BRADFORD = Matrix(doubleArrayOf(0.8951, 0.2664, -0.1614, -0.7502, 1.
 private val D65 = doubleArrayOf(0.95047, 1.0, 1.08883)
 
 /** Colour temperature of a white point, after McCamy. */
-internal fun temperature(x: Double, y: Double): Double {
+private fun temperature(x: Double, y: Double): Double {
     val n = (x - 0.3320) / (0.1858 - y)
     return ((449 * n + 3525) * n + 6823.3) * n + 5520.33
 }
@@ -97,31 +97,23 @@ private fun fromXyz(lights: List<Calibration>, temperature: Double): Matrix {
  * magenta, in the steps Lightroom has.
  */
 internal fun greyPoint(lights: List<Calibration>, kelvin: Int, tint: Int): DoubleArray {
-    val (u, v) = glow(kelvin.toDouble())
-    val (u2, v2) = glow(kelvin * 1.001)
+    // Krystek's formula for glowing bodies (1985), in the u and v of CIE 1960.
+    fun uv(t: Double) = Pair(
+        (0.860117757 + 1.54118254e-4 * t + 1.28641212e-7 * t * t) / (1 + 8.42420235e-4 * t + 7.08145163e-7 * t * t),
+        (0.317398726 + 4.22806245e-5 * t + 4.20481691e-8 * t * t) / (1 - 2.89741816e-5 * t + 1.61456053e-7 * t * t),
+    )
+    val (u, v) = uv(kelvin.toDouble())
+    val (u2, v2) = uv(kelvin * 1.001)
     // Across the line of temperatures: greener light has the higher v, and taking it for white makes the picture magenta.
     val step = tint / 3000.0 / hypot(u2 - u, v2 - v)
-    return greyPoint(lights, u + (v2 - v) * step, v - (u2 - u) * step, kelvin.toDouble())
-}
-
-/** The same in light with this [u] and [v] of CIE 1960, see [lightOf]. */
-internal fun greyPoint(lights: List<Calibration>, u: Double, v: Double, kelvin: Double? = null): DoubleArray {
-    val sum = 2 * u - 8 * v + 4
-    val x = 3 * u / sum
-    val y = 2 * v / sum
-    val grey = fromXyz(lights, kelvin ?: temperature(x, y)) * doubleArrayOf(x / y, 1.0, (1 - x - y) / y)
+    val gu = u + (v2 - v) * step
+    val gv = v - (u2 - u) * step
+    val sum = 2 * gu - 8 * gv + 4
+    val x = 3 * gu / sum
+    val y = 2 * gv / sum
+    val grey = fromXyz(lights, kelvin.toDouble()) * doubleArrayOf(x / y, 1.0, (1 - x - y) / y)
     return DoubleArray(3) { grey[it] / grey[1] }
 }
-
-/** The light in which a grey surface looks like [neutral], in the u and v of CIE 1960. */
-internal fun lightOf(lights: List<Calibration>, neutral: DoubleArray): DoubleArray =
-    whiteOf(lights, neutral).second.let { (x, y, z) -> doubleArrayOf(4 * x / (x + 15 * y + 3 * z), 6 * y / (x + 15 * y + 3 * z)) }
-
-/** The colour of a body that glows at [kelvin], in the u and v of CIE 1960, after Krystek (1985). */
-internal fun glow(kelvin: Double) = Pair(
-    (0.860117757 + 1.54118254e-4 * kelvin + 1.28641212e-7 * kelvin * kelvin) / (1 + 8.42420235e-4 * kelvin + 7.08145163e-7 * kelvin * kelvin),
-    (0.317398726 + 4.22806245e-5 * kelvin + 4.20481691e-8 * kelvin * kelvin) / (1 - 2.89741816e-5 * kelvin + 1.61456053e-7 * kelvin * kelvin),
-)
 
 /** From the maker's measurements, as the DNG specification describes it (chapter 6). [neutral] is the grey surface. */
 internal fun toBt2020(lights: List<Calibration>, neutral: DoubleArray): FloatArray {

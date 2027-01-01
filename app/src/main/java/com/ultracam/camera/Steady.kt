@@ -30,9 +30,6 @@ internal val Stabilization.room get() = when (this) {
     else -> 1.0
 }
 
-/** How many pixels of what there is, [whole], become one of a steadied picture. */
-internal fun steadyScale(whole: FrameSize, out: FrameSize, level: Stabilization) = minOf(whole.width.toDouble() / out.width, whole.height.toDouble() / out.height) / level.room
-
 /** So many pictures are held back to see where the camera is going: 0.4 s, or less where that would take too much memory. */
 internal fun picturesAhead(fps: Int) = (0.4 * fps).roundToInt().coerceAtMost(16)
 
@@ -88,7 +85,7 @@ internal class Steady(
     private class Shot(val timeNs: Long, val skewNs: Long, val turned: DoubleArray, val missed: DoubleArray, val lens: DoubleArray)
 
     private val columns = blocks(width)
-    private val scale = steadyScale(FrameSize(width, height), out, level)
+    private val scale = minOf(width.toDouble() / out.width, height.toDouble() / out.height) / level.room
     /** The last pictures, of which those from [next] on still wait for their warp. */
     private val shots = ArrayDeque<Shot>()
     private var next = 0

@@ -12,6 +12,9 @@ import android.hardware.camera2.params.LensShadingMap
 import android.media.Image
 import android.media.ImageReader
 import android.media.ImageWriter
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
@@ -27,18 +30,18 @@ import com.ultracam.raw.cropTop
 import com.ultracam.raw.rawWhite
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import kotlin.math.hypot
 import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 
 private const val TAG = "RawDeveloper"
-
-/** How wide the pictures are that two lenses are compared by. */
-private const val SMALL = 240
 
 /** HardwareBuffer.YCBCR_P210: 10-bit 4:2:2. Named by Android from version 15 on. */
 internal const val P210 = 60
@@ -159,9 +162,11 @@ internal fun pictureWriter(encoder: Surface, size: FrameSize, layout: Layout, la
 /** The viewfinder where it shows what we develop, in pictures of [size] before they are turned clockwise [turn] times by 90 degrees and [mirrored]. [scale] is as in [LensInfo.viewScale]. */
 internal class RawView(val surface: Surface, val size: FrameSize, val turn: Int, val mirrored: Boolean, val scale: Int)
 
-/** In pixels, as it was measured for this very phone if it says so: the other is 4.5 % off on the CPH2841's main lens. */
-internal fun focalPixels(c: CameraCharacteristics): Float = c[CameraCharacteristics.LENS_INTRINSIC_CALIBRATION]?.get(0)?.takeIf { it > 0 }
-    ?: (c[CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS]!![0] / c[CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE]!!.width * rawSize(c, ImageFormat.RAW_SENSOR)!!.width)
+/** So many of the viewfinder's pictures can wait for the screen. */
+private const val VIEWS = 3
+
+/** So many of the encoder's pictures can be open at once. */
+private const val WRITTEN = 4
 
 /**
  * Takes the sensor's RAW pictures and makes the encoder's pictures from them on the graphics chip: in O-Log2 with BT.2020
@@ -169,12 +174,11 @@ internal fun focalPixels(c: CameraCharacteristics): Float = c[CameraCharacterist
  * only gives most lenses 4:2:0, with half the colour lines.
  * Noise is taken out with the help of the pictures before, as strongly as [noiseReduction] says. With a [gyro], which is closed with this, the clip is
  * steadied too, and with a lens that stands still so is the viewfinder. A [packer] can take the pictures instead of an encoder.
- * With [zoomed] it can be magnified, and take turns with other lenses that are given its [stage] as [beside].
  * [mode] is how the sensor is read, null for the normal way, and [uneven] what [unevenRows] says. Pictures go to [encoder] with their time on the clock the microphone has, System.nanoTime.
  */
 internal class RawDeveloper(
     characteristics: CameraCharacteristics,
-    private val size: FrameSize,
+    size: FrameSize,
     private val fps: Int,
     mode: SensorMode?,
     private val uneven: Float,
@@ -188,15 +192,11 @@ internal class RawDeveloper(
     layout: Layout,
     /** One of them is null. */
     encoder: Surface?,
-    packer: Packer?,
+    private val packer: Packer?,
     private val gyro: Gyro?,
     view: RawView?,
     /** Gets them now and then. */
     private val onHighlights: (Highlights, TotalCaptureResult) -> Unit,
-    /** Null for a lens that looks the other way. */
-    colours: ColourSensor?,
-    val zoomed: Zoomed? = null,
-    beside: Stage? = null,
 ) : AutoCloseable {
     private val sensor = checkNotNull(rawSize(characteristics, ImageFormat.RAW_SENSOR))
     private val rows = mode?.rows ?: sensor.height
@@ -207,27 +207,33 @@ internal class RawDeveloper(
     private val top = cropTop(rows, whole.height * scale)
     private val lights = calibrations(characteristics)
     private val red = cfaPattern(characteristics[CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT]).indexOf(0)
-    private val ahead = if (gyro == null) zoomed?.ahead ?: 0 else picturesAhead(fps)
-    internal val native = NativeDeveloper.create(
+    private val ahead = if (gyro == null) 0 else picturesAhead(fps)
+    private val native = NativeDeveloper.create(
         whole, size, scale, red % 2, red / 2, curve, layout, clean = if (noiseReduction == 0) 0 else effort(whole, fps), strength = noiseReduction, ahead = ahead, patient = fps <= 30,
-        table = look, later = zoomed != null,
+        table = look,
     )
     private val viewSize = view?.size ?: FrameSize(0, 0)
     private val viewScale = view?.scale ?: 1
     /** What is developed for the viewfinder: all that it can be moved over, if it is. */
-    private val viewWhole = when {
-        gyro != null && !gyro.moves -> FrameSize(whole.width * scale / viewScale and -2, whole.height * scale / viewScale and -2)
-        zoomed != null && view != null -> (zoomed.covered / viewScale).let { FrameSize(it.toInt() and -2, (it * viewSize.height / viewSize.width).toInt() and -2) }
-        else -> viewSize
+    private val viewWhole = if (gyro == null || gyro.moves) viewSize else FrameSize(whole.width * scale / viewScale and -2, whole.height * scale / viewScale and -2)
+    private val viewer = view?.let { NativeDeveloper.create(viewWhole, it.size, it.scale, red % 2, red / 2, curve, Layout.RGBA, it.turn, it.mirrored, clean = if (noiseReduction == 0) 0 else viewEffort(size, fps), strength = noiseReduction, patient = fps <= 30, table = rec709Table(curve), glance = true) } ?: 0
+    private val views = view?.let {
+        ImageWriter.Builder(it.surface).setWidthAndHeight(if (it.turn % 2 == 0) it.size.width else it.size.height, if (it.turn % 2 == 0) it.size.height else it.size.width)
+            .setHardwareBufferFormat(Layout.RGBA.format).setDataSpace(DataSpace.DATASPACE_SRGB)
+            .setUsage(HardwareBuffer.USAGE_CPU_WRITE_RARELY or HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE).setMaxImages(VIEWS).build()
     }
-    internal val viewer = view?.let { NativeDeveloper.create(viewWhole, it.size, it.scale, red % 2, red / 2, curve, Layout.RGBA, it.turn, it.mirrored, clean = if (noiseReduction == 0) 0 else viewEffort(size, fps), strength = noiseReduction, patient = fps <= 30, table = rec709Table(curve), glance = true) } ?: 0
+    private var freeViews = VIEWS
     private var seenPlain = false
     /** Pictures since the last one in the viewfinder. */
     private var unseen = 0
+    /** The least time from when a picture was exposed until it was here. */
+    private var soonestNs = Long.MAX_VALUE
     /** When the middle of the last picture was exposed, or 0 if there was none. */
     private var beforeNs = 0L
     private var probes = 0
-    private val focal = focalPixels(characteristics)
+    // In pixels, as it was measured for this very phone if it says so: the other is 4.5 % off on the CPH2841's main lens.
+    private val focal = characteristics[CameraCharacteristics.LENS_INTRINSIC_CALIBRATION]?.get(0)?.takeIf { it > 0 }
+        ?: (characteristics[CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS]!![0] / characteristics[CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE]!!.width * sensor.width)
     private val newSteady = { gyro?.let { Steady(whole.width, whole.height, size, focal.toDouble() / scale, fps, it.turns, ahead - 1, it.level) } }
     /** Is at work on the newest picture still when the warp of the oldest is needed, so the viewfinder has its own. */
     private var steady = newSteady()
@@ -236,25 +242,38 @@ internal class RawDeveloper(
     private val steadying = Executors.newSingleThreadExecutor()
     private var steadied: Future<FloatArray?>? = null
     private val moves = FloatArray(if (steady == null) 0 else blocks(whole.width) * blocks(whole.height) * 4)
-    /** The pictures that aren't with the encoder yet. */
-    private val held = ArrayDeque<Taken>()
+    /** When the pictures that aren't with the encoder yet were taken. */
+    private val held = ArrayDeque<Long>()
 
-    val stage = beside ?: Stage(encoder, packer, view, size, fps, curve, layout, label, zoomed?.path, colours).also { it.lead = this }
+    private val thread = HandlerThread("develop", Process.THREAD_PRIORITY_VIDEO).apply { start() }
     private val reader = ImageReader.newInstance(
         sensor.width, sensor.height, ImageFormat.RAW_SENSOR, 10, HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_CPU_READ_RARELY,
     )
+    private val writer = encoder?.let { pictureWriter(it, size, layout, label, WRITTEN) }
 
     /** Every picture with its own metadata: a change of the ISO would flash for one picture otherwise. */
     private val pairs = FrameMatcher<Image, TotalCaptureResult>(maxWaiting = 2) { raw, result ->
         try {
             if (result != null) develop(raw, result)
         } finally {
-            stage.pass(native, viewer) { raw.close() }
+            pass(native) { raw.close() }
         }
     }
-    /** The least time from when a picture was exposed until it was here. */
-    private var soonestNs = Long.MAX_VALUE
-    internal val clockDifference =
+    /**
+     * Waits for the graphics chip and passes on what is finished, in turn. [thread] doesn't wait, because the chip has to have the next picture before it is done
+     * with this one: it stood idle for 3 of the 16.7 ms that there are at 60 fps, and on a warm phone pictures were lost for want of them.
+     */
+    private val passing = Executors.newSingleThreadExecutor()
+    /** For the pictures of the clip that aren't with the encoder yet. [writer] throws when it is asked for more than it has, and at the end of a clip all that were held back come at once. */
+    private val onWay = Semaphore(WRITTEN - 1)
+    private fun pass(developer: Long, on: () -> Unit) {
+        val mark = NativeDeveloper.mark(developer)
+        passing.execute {
+            if (!NativeDeveloper.reached(developer, mark)) Log.e(TAG, "the graphics chip refused a picture")
+            orLost(on)
+        }
+    }
+    private val clockDifference =
         if (characteristics[CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE] == CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME) {
             SystemClock.elapsedRealtimeNanos() - System.nanoTime()
         } else 0
@@ -272,88 +291,12 @@ internal class RawDeveloper(
 
     val surface: Surface = reader.surface
 
-    private val handler = stage.handler
-
-    // region What the stage asks
-
-    /** Closed, but something may still be on its way here. */
-    var gone = false
-    val steadies get() = gyro != null
-    /** How much this lens magnifies now, as in [ZoomLens]: it changes a little with the distance that is sharp. */
-    var own = zoomed?.let { log2(focal / it.covered) } ?: 0.0
-        private set
-    var sharp = false
-        private set
-    /** How bright the newest picture was taken, and how many stops brighter it was made to look like another lens' in red, green and blue. */
-    var light = Double.NaN
-        private set
-    var stops = FloatArray(3)
-        private set
-    /** The newest picture of the clip that is ready, to be laid over the other lens'. */
-    var due: Due? = null
-
-    /** The newest picture that was developed for the viewfinder, its warp, and [light], [stops] and the focal length then. */
-    var viewedNs = 0L
-        private set
-    private var viewWarp: FloatArray? = null
-    private var viewFocal = focal.toDouble()
-    var viewLight = 0.0
-        private set
-    var viewStops = FloatArray(3)
-        private set
-    private val viewCovered = if (viewSteady != null) viewSize.width * steadyScale(viewWhole, viewSize, gyro!!.level) * viewScale else viewWhole.width.toDouble() * viewScale
-
-    /** Whether there is a picture from just before [timeNs]. In a hurry only every fourth is developed. */
-    fun viewed(timeNs: Long) = viewedNs != 0L && timeNs - viewedNs < NS_PER_SECOND * 8 / fps
-    fun own(taken: Taken) = log2(taken.focal / zoomed!!.covered)
-
-    private fun viewWarp(zoom: Double?, like: Likeness) = if (zoom == null) viewWarp else zoomed(viewWarp, viewSize, viewWhole, 2.0.pow(zoom) * viewCovered / viewFocal, like)
-    private fun clipWarp(due: Due, zoom: Double?, like: Likeness) = if (zoom == null) due.warp else zoomed(due.warp, size, whole, 2.0.pow(zoom) * zoomed!!.covered / due.taken.focal, like)
-
-    /** Until [developer] is done with what it stored, for whoever lays something over it. Null, or what went wrong. */
-    fun finish(developer: Long) = if (NativeDeveloper.reached(developer, NativeDeveloper.mark(developer))) null else "the graphics chip refused a picture"
-
-    /** Null, or what went wrong. */
-    fun showView(into: HardwareBuffer, zoom: Double?, like: Likeness, share: Float, plain: Boolean) = NativeDeveloper.store(viewer, 0, into, viewWarp(zoom, like), plain, share)
-    fun showClip(due: Due, into: HardwareBuffer, zoom: Double?, like: Likeness, share: Float) = NativeDeveloper.store(native, due.back, into, clipWarp(due, zoom, like), share = share)
-    fun peekView(zoom: Double, like: Likeness) = peek(viewer, 0, viewWarp(zoom, like), viewSize)
-    fun peekClip(due: Due, zoom: Double, like: Likeness) = peek(native, due.back, clipWarp(due, zoom, like), size)
-
-    private fun peek(from: Long, back: Int, warp: FloatArray?, of: FrameSize): Small? {
-        val into = ByteArray(SMALL * (SMALL * of.height / of.width + 7 and -8) * 4)
-        return NativeDeveloper.peek(from, back, warp, SMALL, into.size / 4 / SMALL, into)?.let { Log.e(TAG, it); null } ?: Small(into, SMALL)
-    }
-
-    /** Begins anew: the last picture is long out of date, and compared with it the next one would jump. */
-    fun restart() {
-        held.clear()
-        due = null
-        steadied?.get()
-        steadied = null
-        steady = newSteady()
-        beforeNs = 0
-        runs = true
-        NativeDeveloper.forget(native)
-    }
-
-    /** Gives away what is held back and was taken before [untilNs], as if nothing came after it. */
-    fun drain(untilNs: Long = Long.MAX_VALUE, most: Int = Int.MAX_VALUE) {
-        var left = most
-        while (held.isNotEmpty() && held.first().timeNs < untilNs && left-- > 0) {
-            val warp = steadied?.get() ?: steady?.warp(ends = true)
-            steadied = null
-            orLost { give(warp) }
-        }
-    }
-
-    // endregion
-
-    /** Whether the clip needed the last picture. */
-    private var runs = false
+    private val handler = Handler(thread.looper)
 
     init {
+        views?.setOnImageReleasedListener({ freeViews++ }, handler)
         reader.setOnImageAvailableListener({
-            while (!gone) {
+            while (true) {
                 val raw = it.acquireNextImage() ?: break
                 orLost { pairs.image(raw.timestamp, raw) }
             }
@@ -361,25 +304,38 @@ internal class RawDeveloper(
     }
 
     private fun orLost(develop: () -> Unit) = try {
-        if (!gone) develop() else Unit
+        develop()
     } catch (e: IllegalStateException) {
         Log.e(TAG, "A picture is lost", e) // the encoder is gone; its recorder reports that
         Unit
     }
 
     /** The next clip gets another [look]. Only for one that was made with one. */
-    fun wear(look: FloatArray) = handler.post { if (!gone) NativeDeveloper.wear(native, look)?.let { Log.e(TAG, it) } }
+    fun wear(look: FloatArray) = handler.post { NativeDeveloper.wear(native, look)?.let { Log.e(TAG, it) } }
 
-    /** Gets memory ready for a clip, on any thread. */
-    fun reserve() = NativeDeveloper.reserve(native)
-
-    /** A clip begins. */
-    fun begin() = stage.begins()
+    /** A clip begins. The last picture of the one before is long out of date: compared with it, the first of this one would jump. */
+    fun begin() {
+        handler.post {
+            held.clear()
+            steadied?.get()
+            steadied = null
+            steady = newSteady()
+            beforeNs = 0
+            NativeDeveloper.forget(native)
+        }
+    }
 
     /** Waits until all pictures that have arrived are with the encoder. */
     fun finish() {
-        handler.post { orLost(pairs::flush) }
-        stage.ends()
+        val done = CountDownLatch(1)
+        handler.post {
+            orLost(pairs::flush)
+            var warp = steadied?.get()
+            steadied = null
+            orLost { while (held.isNotEmpty()) { store(warp ?: steady?.warp(ends = true)); warp = null } }
+            passing.execute(done::countDown)
+        }
+        done.await(500, TimeUnit.MILLISECONDS)
     }
 
     /** How much the newest picture's noise varies in the shadows, at a twentieth of the brightest value; null while nobody knows. */
@@ -394,17 +350,14 @@ internal class RawDeveloper(
 
     private fun develop(raw: Image, result: TotalCaptureResult) {
         val probe = result.asked?.probe == true
-        val leads = stage.lead === this
-        if (leads && (probe && viewer == 0L || probes++ % (if (fps > 30) PROBE_EVERY else PROBE_EVERY / 2) == 0)) {
+        if (probe && viewer == 0L || probes++ % (if (fps > 30) PROBE_EVERY else PROBE_EVERY / 2) == 0) {
             val moved = gyro?.turns?.moved(raw.timestamp - NS_PER_SECOND / fps, raw.timestamp, focal.toDouble() / sensor.width)
             onHighlights(highlights(raw, rows, bits, moved?.let { hypot(it[0], it[1]) }), result)
         }
         if (probe && viewer == 0L) return
         val shading = result[CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP] ?: return
         val black = result[CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL] ?: return
-        val told = greyPoint(result) ?: return
-        val now = if (result[CaptureResult.CONTROL_AWB_MODE] != CameraMetadata.CONTROL_AWB_MODE_AUTO) told
-        else stage.grey(this, lights, told, raw.timestamp, judges = result[CaptureResult.CONTROL_AWB_LOCK] != true)
+        val now = greyPoint(result) ?: return
         val camera = cameraMatrix(result) ?: toSrgb // a picture without it must not change the colours of the clip
         if (!now.contentEquals(neutral) || !camera.contentEquals(toSrgb)) {
             if (neutral.isEmpty() || (camera == null) != (toSrgb == null)) Log.i(TAG, "colours from the ${if (camera == null) "calibration" else "camera's own matrix"}")
@@ -416,12 +369,11 @@ internal class RawDeveloper(
             if (curve == Curve.LOGC3) matrix = toWideGamut(matrix)
         }
         val exposure = result[CaptureResult.SENSOR_EXPOSURE_TIME] ?: return
-        light = log2((result[CaptureResult.SENSOR_SENSITIVITY] ?: return).toDouble() * exposure * (result.asked?.lift ?: 1f))
+        val light = log2((result[CaptureResult.SENSOR_SENSITIVITY] ?: return).toDouble() * exposure * (result.asked?.lift ?: 1f))
         val noise = noise(result, noiseAt)
-        stops = stage.stops(this, light) ?: FloatArray(3)
         val values = developerValues(
-            black.average().toFloat(), rawWhite(black).toFloat(), neutral, if (stops.all { it == 0f }) matrix else FloatArray(9) { matrix[it] * 2f.pow(stops[it / 3]) }, SENSOR_WHITE.toFloat() * lift(result),
-            noise?.first?.toFloat() ?: 1e-4f, noise?.second?.toFloat() ?: 1e-6f, light.toFloat() + stops[1], uneven * (1 shl bits - 10),
+            black.average().toFloat(), rawWhite(black).toFloat(), neutral, matrix, SENSOR_WHITE.toFloat() * lift(result),
+            noise?.first?.toFloat() ?: 1e-4f, noise?.second?.toFloat() ?: 1e-6f, light.toFloat(), uneven * (1 shl bits - 10),
         )
         if (map.size != shading.gainFactorCount) map = FloatArray(shading.gainFactorCount)
         shading.copyGainFactors(map, 0)
@@ -430,41 +382,14 @@ internal class RawDeveloper(
         // How much later the last line is exposed than the first, and when the middle one is.
         val skew = result[CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW] ?: 0
         val middle = raw.timestamp + (exposure + skew) / 2
-        val warpNow = viewSteady?.run { add(middle, skew); warp() }
-        // It changes with focus, and what is magnified must not.
-        val focalNow = result[CaptureResult.LENS_INTRINSIC_CALIBRATION]?.get(0)?.takeIf { it > 0 && zoomed != null }?.toDouble() ?: focal.toDouble()
-        if (zoomed != null) own = log2(focalNow / zoomed.covered)
-        sharp = result[CaptureResult.CONTROL_AF_STATE].let { it != CameraMetadata.CONTROL_AF_STATE_PASSIVE_SCAN && it != CameraMetadata.CONTROL_AF_STATE_PASSIVE_UNFOCUSED }
-        if (leads && zoomed != null) stage.next(raw.timestamp)
+        val viewWarp = viewSteady?.run { add(middle, skew); warp() }
         // At 120 fps, and when pictures have to wait longer than one takes, as on a hot phone, the clip comes first. Every second one at 60 fps looks
         // smoother than as many as there is time for, now one, now two.
-        // One that only waits for its turn has to be compared with the other now and then.
         val lateNs = System.nanoTime() + clockDifference - raw.timestamp - exposure
         soonestNs = min(soonestNs, lateNs)
         val hurry = fps > 60 || lateNs - soonestNs > NS_PER_SECOND / fps
-        if (viewer != 0L && ++unseen >= if (hurry || !leads && !stage.expects) 4 else if (fps > 30 && !probe) 2 else 1) runCatching {
-            if (stage.shows) {
-                val plain = result.asked?.view != Curve.REC709
-                glance(raw, values, shading, plain)
-                viewWarp = warpNow
-                viewFocal = focalNow
-                viewLight = light
-                viewStops = stops
-                viewedNs = raw.timestamp
-                if (leads) stage.show(raw.timestamp, plain)
-            }
-        }.onFailure { Log.w(TAG, "viewfinder", it) }.also { unseen = 0 } // it may be gone, and the clip goes on
+        if (viewer != 0L && ++unseen >= if (hurry) 4 else if (fps > 30 && !probe) 2 else 1) runCatching { show(raw, values, shading, viewWarp, plain = result.asked?.view != Curve.REC709) }.onFailure { Log.w(TAG, "viewfinder", it) }.also { unseen = 0 } // it may be gone, and the clip goes on
         if (probe) return
-        if (!stage.needs(this, raw.timestamp)) {
-            // Another lens makes the clip now. What is left for it goes one by one, or the encoder would get it all at once.
-            drain(most = 1)
-            runs = false
-            return
-        }
-        if (!runs) {
-            drain()
-            restart()
-        }
         if (gyro != null && beforeNs != 0L) gyro.turns.moved(beforeNs, middle, focal.toDouble() / scale).copyInto(values, values.size - 2)
         beforeNs = middle
         val problem = (raw.hardwareBuffer ?: return).use {
@@ -474,42 +399,77 @@ internal class RawDeveloper(
             Log.e(TAG, problem)
             return
         }
-        due?.let { it.back++ }
-        held.addLast(Taken(raw.timestamp, focalNow))
+        held.addLast(raw.timestamp)
         val steady = steady
         if (steady != null) {
             val warp = steadied?.get()
-            if (warp != null) give(warp)
+            if (warp != null) store(warp)
             NativeDeveloper.motion(native, moves) // the only thing that has to be waited for, so it comes last
             val enough = held.size >= ahead // for the next picture to push one out
             steadied = steadying.submit<FloatArray?> { steady.add(middle, skew, moves.takeIf { gyro?.looks == true }); if (enough) steady.warp() else null }
-        } else if (held.size > ahead) give(null)
+        } else store(null)
     }
 
-    /** Develops it for the viewfinder. */
-    private fun glance(raw: Image, values: FloatArray, shading: LensShadingMap, plain: Boolean) {
+    /** Leaves the picture out while all buffers are with the screen: waiting for one would lose pictures of the clip. */
+    private fun show(raw: Image, values: FloatArray, shading: LensShadingMap, warp: FloatArray?, plain: Boolean) {
+        if (freeViews == 0) return
+        val picture = views!!.dequeueInputImage()
+        freeViews--
         if (plain != seenPlain) NativeDeveloper.forget(viewer) // its colours are others
         seenPlain = plain
         val x = (sensor.width - viewWhole.width * viewScale) / 2 and -2
         val y = cropTop(rows, viewWhole.height * viewScale)
-        raw.hardwareBuffer!!.use {
+        val problem = raw.hardwareBuffer!!.use {
             NativeDeveloper.develop(viewer, it, null, stride, x, y, if (plain) values.copyOf().also { v -> viewMatrix.copyInto(v, 5) } else values, shading.columnCount, shading.rowCount, map, 0, rows, sensor.width, rows)
-        }?.let { Log.e(TAG, it) }
+        } ?: picture.hardwareBuffer!!.use { NativeDeveloper.store(viewer, 0, it, warp, plain) }
+        if (problem != null) Log.e(TAG, problem)
+        picture.timestamp = raw.timestamp
+        pass(viewer) { views.send(picture) }
     }
 
-    /** The oldest picture that is held back. */
-    private fun give(warp: FloatArray?) {
+    /** Gives the oldest picture that is held back to the encoder or the packer. */
+    private fun store(warp: FloatArray?) {
         val back = held.size - 1
-        stage.give(this, back, held.removeFirst(), warp)
+        val timestamp = held.removeFirst() - clockDifference
+        if (writer == null) {
+            packer!!(native, back, timestamp, warp)?.let { Log.e(TAG, it) }
+            return
+        }
+        onWay.acquire()
+        val picture = try {
+            writer.dequeueInputImage()
+        } catch (e: IllegalStateException) {
+            onWay.release()
+            throw e
+        }
+        // The encoder may still be reading what was in it.
+        picture.fence.use { if (it.isValid && !it.await(Duration.ofMillis(100))) Log.w(TAG, "the encoder is slow to give a picture back") }
+        val problem = (picture.hardwareBuffer ?: return onWay.release()).use { NativeDeveloper.store(native, back, it, warp) }
+        if (problem != null) {
+            Log.e(TAG, problem)
+            onWay.release()
+            return picture.close()
+        }
+        picture.timestamp = timestamp
+        pass(native) {
+            try {
+                writer.send(picture)
+            } finally {
+                onWay.release()
+            }
+        }
     }
 
-    /** Closes the stage as well when it is this one's turn there, so the others go first. */
     override fun close() {
         reader.setOnImageAvailableListener(null, null)
-        if (stage.lead === this) stage.close() else stage.leaves(this)
-        stage.settle()
+        thread.quitSafely()
+        thread.join()
         steadying.shutdown()
+        passing.shutdown()
+        passing.awaitTermination(1, TimeUnit.SECONDS)
         gyro?.close()
+        writer?.close()
+        views?.close()
         reader.close()
         NativeDeveloper.destroy(native)
         if (viewer != 0L) NativeDeveloper.destroy(viewer)
@@ -593,18 +553,18 @@ internal object NativeDeveloper {
     /**
      * Develops pictures of [size] and stores them as [out], which is smaller when they are moved. [clean] is how thoroughly
      * noise is taken out and [strength] how strongly, see developer.h; the last [ahead] pictures can be stored later. With either of them all pictures
-     * of a clip have to come in turn. Their memory is there from the start, or [later] only once they come. [patient] lets everyone else use the chip first.
+     * of a clip have to come in turn. [patient] lets everyone else use the chip first.
      * [turn] is in quarter turns clockwise and [mirrored] swaps left and right after that, both only for the screen. [table] is a [lookTable], for clips in Rec.709.
      * Throws IllegalStateException when the phone can't do this.
      */
     fun create(
         size: FrameSize, out: FrameSize, scale: Int, redX: Int, redY: Int, curve: Curve, layout: Layout = Layout.P210, turn: Int = 0, mirrored: Boolean = false,
-        clean: Int = 0, strength: Int = 2, ahead: Int = 0, patient: Boolean = true, table: FloatArray? = null, glance: Boolean = false, later: Boolean = false,
-    ) = create(size.width, size.height, out.width, out.height, scale, glance, redX, redY, curve.ordinal, layout.ordinal, turn, mirrored, clean, strength, ahead, later, patient, table, TABLE_POINTS)
+        clean: Int = 0, strength: Int = 2, ahead: Int = 0, patient: Boolean = true, table: FloatArray? = null, glance: Boolean = false,
+    ) = create(size.width, size.height, out.width, out.height, scale, glance, redX, redY, curve.ordinal, layout.ordinal, turn, mirrored, clean, strength, ahead, patient, table, TABLE_POINTS)
 
     private external fun create(
         width: Int, height: Int, outWidth: Int, outHeight: Int, scale: Int, glance: Boolean, redX: Int, redY: Int, curve: Int, layout: Int, turn: Int, mirrored: Boolean,
-        clean: Int, strength: Int, ahead: Int, later: Boolean, patient: Boolean, table: FloatArray?, tablePoints: Int,
+        clean: Int, strength: Int, ahead: Int, patient: Boolean, table: FloatArray?, tablePoints: Int,
     ): Long
 
     external fun destroy(developer: Long)
@@ -631,32 +591,17 @@ internal object NativeDeveloper {
      */
     external fun take(developer: Long, pixels: ByteBuffer, stride: Int, colours: Int, halved: Boolean): String?
 
-    /** The next picture begins a new clip. */
-    external fun forget(developer: Long)
-
     /** Another [table] of the same size, for one that was made with one. Null, or what went wrong. */
     external fun wear(developer: Long, table: FloatArray): String?
 
-    /** Gets the memory of one that was made to get it [later], on any thread. */
-    external fun reserve(developer: Long)
-
-    /** Gives back what the last clip needed and nobody uses now. */
-    external fun tidy()
-
-    /** Programs for the graphics chip are kept in this [folder], because building one stops all other work there for a sixth of a second. */
-    external fun keepIn(folder: String)
+    /** The next picture begins a new clip. */
+    external fun forget(developer: Long)
 
     /** Four numbers for every block of 16 pixels, see developer.h. */
     external fun motion(developer: Long, into: FloatArray)
 
-    /**
-     * Stores the developed picture [back] before the newest, when [plain] without the look that the developer has. [warp] is null or as [Steady.warp].
-     * With a [share] below 1 what is in [picture] already shines through. Null, or what went wrong.
-     */
-    external fun store(developer: Long, back: Int, picture: HardwareBuffer, warp: FloatArray?, plain: Boolean = false, share: Float = 1f): String?
-
-    /** What [store] would show, as a [Small] picture of [width] x [height]. */
-    external fun peek(developer: Long, back: Int, warp: FloatArray?, width: Int, height: Int, into: ByteArray): String?
+    /** Stores the developed picture [back] before the newest, when [plain] without the look that the developer has. [warp] is null or as [Steady.warp]. Null, or what went wrong. */
+    external fun store(developer: Long, back: Int, picture: HardwareBuffer, warp: FloatArray?, plain: Boolean = false): String?
 
     /** The same, but adds it to the ProRes [clip], [steps] pictures after the one before it. */
     external fun pack(developer: Long, back: Int, clip: Long, steps: Int, warp: FloatArray?): String?

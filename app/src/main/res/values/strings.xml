@@ -51,8 +51,6 @@
     <string name="tint_magenta">Magenta %1$d</string>
 
     <!-- Lenses -->
-    <string name="zoom">Zoom</string>
-    <string name="zoom_value">%1$d millimetres</string>
     <string name="lens_mm">mm</string>
     <string name="lens_front">front</string>
     <string name="lens_description">%1$d millimetre lens</string>
