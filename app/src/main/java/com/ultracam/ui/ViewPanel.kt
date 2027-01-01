@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -19,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Icon
@@ -29,8 +32,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -38,16 +41,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ultracam.Aid
@@ -58,10 +66,13 @@ import com.ultracam.LOOK_NONE
 import com.ultracam.LOOK_REC709
 import com.ultracam.LensCaps
 import com.ultracam.R
+import com.ultracam.look.LOGS
 import com.ultracam.look.Luts
 import com.ultracam.look.Shading
 import com.ultracam.look.Source
 import com.ultracam.ui.glass.Drop
+import com.ultracam.ui.glass.Passing
+import com.ultracam.ui.glass.Shown
 import com.ultracam.ui.glass.Swap
 import com.ultracam.ui.glass.drop
 import com.ultracam.ui.glass.rememberDrop
@@ -73,6 +84,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val REMOVE_ASKS_MS = 4_000L
+private const val TIP_MS = 2_500L
 
 /** LUTs are files, and one after the other is enough. */
 private val fileWork = Dispatchers.IO.limitedParallelism(1)
@@ -91,7 +103,7 @@ fun rememberShading(
 ): RenderEffect? = remember(luts) { Shading(luts) }.effect(look, curve, aids, source, clipCode, dataSpace)
 
 /**
- * Lets the person add and remove LUTs. It belongs outside of what turns with the phone, because that starts anew with every
+ * Lets the person choose, add and remove LUTs. It belongs outside of what turns with the phone, because that starts anew with every
  * turn, and the phone may turn while the file picker is open.
  */
 class LutShelf(private val luts: Luts, private val scope: CoroutineScope) {
@@ -100,13 +112,50 @@ class LutShelf(private val luts: Luts, private val scope: CoroutineScope) {
     var problem by mutableStateOf<String?>(null)
         private set
     lateinit var pick: () -> Unit
+    internal lateinit var onLook: (String) -> Unit
+    /** A LUT made for one of these can be chosen here. */
+    internal var curves by mutableStateOf(LOGS)
+    private var tried by mutableStateOf<String?>(null)
+    /** The LUT that was chosen without saying what curve it is made for. [answer] tells it. */
+    val asked get() = tried?.takeIf(luts::asks)
 
-    fun add(file: Uri, onAdded: (String) -> Unit) {
+    /** The LUT that was chosen although it is made for another curve, for as long as [Tip] says so. */
+    val refused get() = tried?.takeIf(::refuses)
+
+    fun fits(look: String) = luts.fits(look, curves)
+
+    /** Whether [look] is a LUT made for a curve that isn't used here. */
+    fun refuses(look: String) = !fits(look) && !luts.asks(look)
+
+    /** Nothing else happens when the look can't be used. */
+    fun choose(look: String) {
+        tried = look.takeUnless(::fits)
+        if (fits(look)) onLook(look)
+    }
+
+    /** Such as "O-Log2 only" for the one that was [refused]. */
+    @Composable
+    fun tip() = refused?.let(luts.curves.value::get)?.let { if (it in LOGS) stringResource(R.string.lut_only, stringResource(curveName(it))) else stringResource(R.string.lut_foreign) }
+
+    internal suspend fun forgetRefused(afterMs: Long) {
+        delay(afterMs)
+        tried = null
+    }
+
+    fun answer(curve: Curve) {
+        val look = asked ?: return
+        scope.launch {
+            withContext(fileWork) { luts.tell(look, curve) }
+            choose(look)
+        }
+    }
+
+    fun add(file: Uri) {
         problem = null
         adding = true
         scope.launch {
             try {
-                onAdded(withContext(fileWork) { luts.add(file) })
+                choose(withContext(fileWork) { luts.add(file) })
             } catch (e: IOException) {
                 problem = e.message
             } finally {
@@ -124,19 +173,27 @@ class LutShelf(private val luts: Luts, private val scope: CoroutineScope) {
     }
 }
 
-/** A LUT that was just added is chosen right away; when the one that [look] names is gone, Rec.709 takes its place. */
+/**
+ * For pictures in one of [curves]. A LUT that was just added is chosen right away; when the one that [look] names is gone or made for
+ * another curve, Rec.709 takes its place.
+ */
 @Composable
-fun rememberLutShelf(luts: Luts, look: String?, onLook: (String) -> Unit): LutShelf {
+fun rememberLutShelf(luts: Luts, look: String?, curves: Set<Curve>, onLook: (String) -> Unit): LutShelf {
     val scope = rememberCoroutineScope()
     val shelf = remember(luts) { LutShelf(luts, scope) }
-    val choose by rememberUpdatedState(onLook)
-    val names by luts.names.collectAsStateWithLifecycle()
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { file -> file?.let { shelf.add(it, choose) } }
+    val all by luts.curves.collectAsStateWithLifecycle()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { file -> file?.let(shelf::add) }
+    shelf.onLook = onLook
+    shelf.curves = curves
     // Files of this kind have no type of their own that every phone knows.
     shelf.pick = { picker.launch(arrayOf("*/*")) }
-    LaunchedEffect(names, look) {
-        // Not [names], which may not have a LUT yet that was added and chosen a moment ago.
-        if (look != null && look != LOOK_NONE && look != LOOK_REC709 && look !in luts.names.value) choose(LOOK_REC709)
+    val tipMs = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(TIP_MS, containsText = true) ?: TIP_MS
+    LaunchedEffect(shelf.refused) { if (shelf.refused != null) shelf.forgetRefused(tipMs) }
+    LaunchedEffect(all, look, curves) {
+        // Not [all], which may not have a LUT yet that was added and chosen a moment ago.
+        if (look == null || luts.fits(look, curves)) return@LaunchedEffect
+        if (luts.asks(look)) shelf.choose(look)
+        shelf.onLook(LOOK_REC709)
     }
     return shelf
 }
@@ -167,7 +224,7 @@ fun ViewPanel(
             }
         }
         FollowChoices(caps, update)
-        if (caps.hasLook) Looks(settings.look, luts, shelf, lutsUsable = true) { look -> update { it.copy(look = look) } }
+        if (caps.hasLook) Looks(settings.look, luts, shelf)
     }
 }
 
@@ -190,18 +247,22 @@ private fun Switch(text: String, on: Boolean, enabled: Boolean = true, onChange:
     Cell(text, on, Modifier.toggleable(on, enabled, Role.Switch, onValueChange = onChange).semantics { stateDescription = value }, enabled)
 }
 
-/** The plain log picture where [none] allows it, Rec.709 and every LUT there is. */
+/** The plain log picture where [none] allows it, Rec.709 and every LUT there is, faint when it is made for another curve. */
 @Composable
-fun Looks(look: String, luts: Luts, shelf: LutShelf, lutsUsable: Boolean, none: Boolean = true, onLook: (String) -> Unit) {
-    val names by luts.names.collectAsStateWithLifecycle()
+fun Looks(look: String, luts: Luts, shelf: LutShelf, none: Boolean = true) {
+    val names = luts.curves.collectAsStateWithLifecycle().value.keys
     val all = listOfNotNull(LOOK_NONE.takeIf { none }, LOOK_REC709) + names
+    val curves = LOGS.associateWith { stringResource(curveName(it)) }
+    Passing(shelf.asked) {
+        Box(Modifier.comingIntoView(it)) { Choices<Curve?>(stringResource(R.string.lut_made_for, it), LOGS.toList(), null, { curve -> curves[curve].orEmpty() }) { curve -> curve?.let(shelf::answer) } }
+    }
     val drop = rememberDrop(all.indexOf(look), all.size, CHOICE_GROWS)
-    val line = if (GLASS) Modifier.drop(drop, { i -> all.getOrNull(i)?.let { lutsUsable || it !in names } == true }, { onLook(all[it]) }) { place, rests -> if (look in all) chosen(rests, place) } else Modifier
-    Section(stringResource(R.string.look), line, list = true) { LookChoices(look, names, all, drop, shelf, lutsUsable, none, onLook) }
+    val line = if (GLASS) Modifier.drop(drop, { all.getOrNull(it)?.let(shelf::fits) == true }, { shelf.choose(all[it]) }) { place, rests -> if (look in all) chosen(rests, place) } else Modifier
+    Section(stringResource(R.string.look), line, list = true) { LookChoices(look, names, all, drop, shelf, none) }
 }
 
 @Composable
-private fun LookChoices(look: String, names: List<String>, all: List<String>, drop: Drop, shelf: LutShelf, lutsUsable: Boolean, none: Boolean, onLook: (String) -> Unit) {
+private fun LookChoices(look: String, names: Set<String>, all: List<String>, drop: Drop, shelf: LutShelf, none: Boolean) {
     var removing by remember { mutableStateOf<String?>(null) }
     val askMs = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(REMOVE_ASKS_MS, containsControls = true) ?: REMOVE_ASKS_MS
     LaunchedEffect(removing) {
@@ -210,12 +271,16 @@ private fun LookChoices(look: String, names: List<String>, all: List<String>, dr
     }
 
     @Composable
-    fun Choice(name: String, value: String, modifier: Modifier = Modifier, enabled: Boolean = true, style: TextStyle = Type.choice) =
-        Cell(name, if (GLASS) drop.lights(all.indexOf(value)) else look == value, modifier.selectable(look == value, enabled, Role.RadioButton) { onLook(value) }, enabled, style) { drop.put(all.indexOf(value), it, CHOICE_LIES) }
+    fun Choice(name: String, value: String, modifier: Modifier = Modifier, style: TextStyle = Type.choice) =
+        Cell(name, if (GLASS) drop.lights(all.indexOf(value)) else look == value, modifier.selectable(look == value, role = Role.RadioButton) { shelf.choose(value) }, !shelf.refuses(value), style) { drop.put(all.indexOf(value), it, CHOICE_LIES) }
     if (none) Choice(stringResource(R.string.look_none), LOOK_NONE)
     Choice(LOOK_REC709, LOOK_REC709)
+    val tip = shelf.tip()
     for (name in names) Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        Choice(name, name, Modifier.weight(1f, fill = false), lutsUsable, if (GLASS) Type.choice else Type.format)
+        Box(Modifier.weight(1f, fill = false)) {
+            Choice(name, name, style = if (GLASS) Type.choice else Type.format)
+            Tip(tip.takeIf { shelf.refused == name })
+        }
         val asking = removing == name
         val description = stringResource(if (asking) R.string.remove_lut_now else R.string.remove_lut, name)
         Box(
@@ -238,6 +303,34 @@ private fun LookChoices(look: String, names: List<String>, all: List<String>, dr
             }
         }
     }
+}
+
+/** A few words right above what was touched, [top] below the upper edge. [middle] gets how much room there is and half of what they take of it. */
+@Composable
+internal fun BoxScope.Tip(text: String?, top: Dp = 0.dp, middle: (room: Int, half: Int) -> Int = { room, _ -> room / 2 }) {
+    var last by remember { mutableStateOf("") }
+    if (text != null) last = text
+    Shown(text != null, Modifier.matchParentSize().layout { measurable, room ->
+        val words = measurable.measure(Constraints())
+        layout(room.maxWidth, room.maxHeight) { words.place(middle(room.maxWidth, words.width / 2) - words.width / 2, (top - Space.xs).roundToPx() - words.height) }
+    }) {
+        Text(
+            last, Modifier.comingIntoView(last).clip(plate).background(Engraved).padding(horizontal = Space.m, vertical = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            color = Body, style = Type.format, maxLines = 1,
+        )
+    }
+}
+
+/** What is scrolled moves until this is seen, once for each [what]. */
+@Composable
+private fun Modifier.comingIntoView(what: Any): Modifier {
+    val requester = remember { BringIntoViewRequester() }
+    LaunchedEffect(what) {
+        // It has no place yet.
+        withFrameNanos {}
+        requester.bringIntoView()
+    }
+    return bringIntoViewRequester(requester)
 }
 
 @Composable

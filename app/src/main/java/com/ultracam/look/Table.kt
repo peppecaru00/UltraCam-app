@@ -17,11 +17,11 @@ internal const val TABLE_POINTS = 65
 
 /**
  * A look as a cube of colours for the graphics chip: from the code values of a clip in [curve] to those of a Rec.709 screen.
- * Red changes fastest and every point has 4 numbers, the last one unused. Null when there is no LUT called [look] any more.
+ * Red changes fastest and every point has 4 numbers, the last one unused. Null when there is no LUT called [look] any more or it isn't made for [curve].
  */
 internal fun lookTable(luts: Luts, look: String, curve: Curve): FloatArray? {
     if (look == LOOK_REC709) return rec709Table(curve)
-    val lut = luts.load(look) ?: return null
+    val lut = luts.load(look, curve) ?: return null
     val entries = lut.numbers()
     return table { colourOf(it, lut.shaper, lut.grid, entries) }
 }

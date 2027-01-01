@@ -119,6 +119,7 @@ import com.ultracam.clips.ExportSettings
 import com.ultracam.clips.RawPlayer
 import com.ultracam.clips.openProres
 import com.ultracam.clips.openRaw
+import com.ultracam.look.LOGS
 import com.ultracam.look.Luts
 import com.ultracam.look.Source
 import com.ultracam.ui.glass.GlassKey
@@ -247,13 +248,16 @@ fun ViewerScreen(
     val movie = playback as? MoviePlayback
     val luts = lutsOf(context)
     val choices = remember { galleryChoices(context) }
-    var look by remember { mutableStateOf(choices.getString("look", null) ?: LOOK_REC709) }
+    var chosen by remember { mutableStateOf(choices.getString("look", null) ?: LOOK_REC709) }
     val onLook = { it: String ->
-        look = it
+        chosen = it
         choices.edit { putString("look", it) }
     }
-    val shelf = rememberLutShelf(luts, look, onLook)
     val raw = (playback as? RawPlayback)?.raw
+    val curves = (movie?.curve ?: raw?.curve)?.let(::setOf) ?: LOGS
+    // A LUT for the other curve waits for the next clip in that.
+    val look = if (luts.fits(chosen, curves)) chosen else LOOK_REC709
+    val shelf = rememberLutShelf(luts, look, curves, onLook)
     val log = movie?.curve != null || raw?.curve != null
     val exports = clip.kind == ClipKind.UCRAW || details?.log == true
     // Stays open while the next clip opens, and goes when that one isn't log.
@@ -429,8 +433,8 @@ fun ViewerScreen(
     }) {
         when (it) {
             Side.DETAILS -> Panel({}, { side = null }, Modifier) { Details(clip, details) }
-            Side.LOOK -> Panel({ AddLut(shelf) }, { side = null }, Modifier, shelf.problem, shelf::forgetProblem) { Looks(look, luts, shelf, true, onLook = onLook) }
-            Side.EXPORT -> ExportPanel(Modifier, { onExport(it.copy(trimMs = trimMs)) }, { side = null }, log = clip.kind == ClipKind.MOVIE, look = look, onLook = onLook) {
+            Side.LOOK -> Panel({ AddLut(shelf) }, { side = null }, Modifier, shelf.problem, shelf::forgetProblem) { Looks(look, luts, shelf) }
+            Side.EXPORT -> ExportPanel(Modifier, { onExport(it.copy(trimMs = trimMs)) }, { side = null }, logs = setOf(clip.log).takeIf { clip.kind == ClipKind.MOVIE }, look = look, onLook = onLook) {
                 Trim(trimMs, positionMs, durationMs) { trimMs = it }
             }
         }

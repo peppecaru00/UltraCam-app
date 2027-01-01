@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Half
+import com.ultracam.Curve
 import com.ultracam.LOOK_NONE
 import com.ultracam.LOOK_REC709
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,20 +26,30 @@ private const val LARGEST_FILE = 32 shl 20
 /** The files in the app's folder aren't .cube text but what the shader needs, see [Cube.prepared]. */
 private const val PREPARED = ".lut"
 
+/** The log curves that clips are recorded in, and that a LUT can be made for. */
+val LOGS = setOf(Curve.LOGC3, Curve.OLOG2)
+
 /**
- * The LUTs the user loaded, kept in the app's own folder. [add] and [remove] read and write files, so not on the main
- * thread. [names] is filled from the start.
+ * The LUTs the user loaded, kept in the app's own folder. [add], [tell] and [remove] read and write files, so not on the main
+ * thread. [curves] is filled from the start.
  */
 class Luts(context: Context) {
     private val resolver = context.applicationContext.contentResolver
     private val folder = File(context.filesDir, "luts")
-    private val _names = MutableStateFlow(stored())
-    /** As shown to the user, sorted. */
-    val names: StateFlow<List<String>> = _names
+    private val _curves = MutableStateFlow(stored())
+    /** The names as shown to the user, sorted, with the curve that each LUT is made for, see [curveNamed]. Null until [tell] is told. */
+    val curves: StateFlow<Map<String, Curve?>> = _curves
     private var loaded: Pair<String, Lut>? = null
 
-    private fun stored() = folder.list().orEmpty().filter { it.endsWith(PREPARED) }.map { it.removeSuffix(PREPARED) }
-        .sortedWith(String.CASE_INSENSITIVE_ORDER)
+    private fun stored() = lutsIn(folder.list().orEmpty())
+
+    private fun fileOf(name: String) = folder.listFiles().orEmpty().find { it.name == name + PREPARED || it.name.startsWith("$name;") }
+
+    /** Whether clips in one of these [curves] can take [look]. One LUT is never put on the other curve. */
+    fun fits(look: String, curves: Set<Curve>) = look == LOOK_NONE || look == LOOK_REC709 || _curves.value[look] in curves
+
+    /** Whether only the user knows what curve this LUT is made for. */
+    fun asks(name: String) = _curves.value.let { name in it && it[name] == null }
 
     /** Copies a .cube file and returns its name. Throws an IOException with a sentence for the user when it can't be used. */
     fun add(file: Uri): String {
@@ -49,38 +60,47 @@ class Luts(context: Context) {
         }
         if (text.size > LARGEST_FILE) throw IOException("This file is too big to be a LUT.")
         val prepared = parseCube(text).prepared()
+        val curve = curveNamed(listOf(fileName) + notes(text))
+        if (curve == Curve.REC709) throw IOException("This LUT is made for the log of another camera.")
         return synchronized(this) {
-            val name = lutName(fileName, _names.value)
+            val name = lutName(fileName, _curves.value.keys)
             // Under its final name only when complete.
             val part = File(folder, "part")
             try {
                 folder.mkdirs()
                 part.writeBytes(prepared.array())
-                if (!part.renameTo(File(folder, name + PREPARED))) throw IOException()
+                if (!part.renameTo(File(folder, lutFile(name, curve)))) throw IOException()
             } catch (e: IOException) {
                 part.delete()
                 throw IOException("The LUT couldn't be saved. Is there space left on the phone?", e)
             }
-            _names.value = stored()
+            _curves.value = stored()
             name
         }
     }
 
+    /** What the file didn't say. */
+    @Synchronized
+    fun tell(name: String, curve: Curve) {
+        fileOf(name)?.renameTo(File(folder, lutFile(name, curve)))
+        _curves.value = stored()
+    }
+
     @Synchronized
     fun remove(name: String) {
-        if (name !in _names.value) return
-        File(folder, name + PREPARED).delete()
-        _names.value = stored()
+        if (name !in _curves.value) return
+        fileOf(name)?.delete()
+        _curves.value = stored()
         if (loaded?.first == name) loaded = null
     }
 
-    /** Null when there is no such LUT. Only reads numbers that are ready for use, which is quick enough for the main thread. */
+    /** Null when there is no such LUT or it isn't made for [curve]. Only reads numbers that are ready for use, which is quick enough for the main thread. */
     @Synchronized
-    internal fun load(name: String): Lut? {
+    internal fun load(name: String, curve: Curve): Lut? {
+        if (_curves.value[name] != curve) return null
         loaded?.let { if (it.first == name) return it.second }
-        if (name !in _names.value) return null
         return try {
-            Lut(ByteBuffer.wrap(File(folder, name + PREPARED).readBytes()).order(ByteOrder.nativeOrder()))
+            Lut(ByteBuffer.wrap(fileOf(name)!!.readBytes()).order(ByteOrder.nativeOrder()))
         } catch (_: Exception) { // Also a file that lost its contents when the battery died.
             null
         }?.also { loaded = name to it }
@@ -90,8 +110,19 @@ class Luts(context: Context) {
 private fun ContentResolver.nameOf(file: Uri) = query(file, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
     ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: file.lastPathSegment.orEmpty()
 
+/** A name has no ';', so the curve can stand behind one. */
+internal fun lutFile(name: String, curve: Curve?) = name + (if (curve == null) "" else ";$curve") + PREPARED
+
+/** See [Luts.curves]. Files from before the curve was kept have only their name to tell it. */
+internal fun lutsIn(files: Array<out String>): Map<String, Curve?> = files.filter { it.endsWith(PREPARED) }.map { it.removeSuffix(PREPARED) }
+    .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.substringBefore(';') })
+    .associate { file ->
+        val name = file.substringBefore(';')
+        name to (Curve.entries.find { it.name == file.substringAfter(';', "") } ?: curveNamed(listOf(name)))
+    }
+
 /** Settings keep names in lists with ';' and ',', and the names of the looks that aren't files are taken. */
-internal fun lutName(file: String, taken: List<String>): String {
+internal fun lutName(file: String, taken: Collection<String>): String {
     val plain = file.replace(Regex("\\.cube$", RegexOption.IGNORE_CASE), "").replace(Regex("[\\s;,/\\p{Cntrl}\\u2028\\u2029]+"), " ")
         .take(60).trimEnd { it.isWhitespace() || it.isHighSurrogate() }.trimStart().ifEmpty { "LUT" }
     val used = taken + LOOK_NONE + LOOK_REC709

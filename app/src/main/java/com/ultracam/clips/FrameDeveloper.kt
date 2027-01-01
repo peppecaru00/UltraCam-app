@@ -30,7 +30,9 @@ private const val DAYLIGHT = 5500
 
 /** Null for a clip without a look. */
 internal fun tableFor(luts: Luts, settings: ExportSettings) = if (settings.look == LOOK_NONE) null
-else lookTable(luts, settings.look, settings.curve) ?: throw IOException("The look ${settings.look} isn't in the app any more.")
+else lookTable(luts, settings.look, settings.curve) ?: throw IOException(
+    if (settings.look in luts.curves.value) "The LUT ${settings.look} isn't made for the curve of this clip." else "The look ${settings.look} isn't in the app any more.",
+)
 
 /** Returns when the newest picture of the developer [native] is in [into], with null, or what went wrong. */
 internal fun stored(native: Long, into: HardwareBuffer) = NativeDeveloper.store(native, 0, into, null) ?: if (NativeDeveloper.reached(native, NativeDeveloper.mark(native))) null else "the graphics chip refused a picture"

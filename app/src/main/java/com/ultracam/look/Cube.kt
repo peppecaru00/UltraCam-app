@@ -1,5 +1,6 @@
 package com.ultracam.look
 
+import com.ultracam.Curve
 import java.io.IOException
 import kotlin.math.pow
 
@@ -17,6 +18,24 @@ private const val LARGEST_GRID = 65
 
 /** Throws an IOException with a sentence for the user when [file] isn't a LUT that can be used. */
 internal fun parseCube(file: ByteArray): Cube = Reader(file).read()
+
+/** What a .cube file says about itself: its title and comments, which stand at the start. */
+internal fun notes(file: ByteArray) = String(file, 0, minOf(file.size, 4096), Charsets.ISO_8859_1).lines().map { it.trim() }.filter { it.startsWith("#") || it.startsWith("TITLE") }
+
+/** O-Log2, then LogC3, which ARRI also calls just LogC, and then those of other cameras, such as LogC4, S-Log3, V-Log and D-Log. */
+private val LOG_NAME = Regex(
+    "(?<![a-z])(o[\\W_]?log[\\W_]?2)|(?<!ana)(log[\\W_]?c(?![a-z4]))|(?<![a-z0-9'])[cdflnsv][-_]?log(?!c)|(?<![a-z])alog|log[\\W_]?c4|log3g10", RegexOption.IGNORE_CASE,
+)
+/** What stands behind it is what a LUT makes, as in "Rec709 to LogC3". */
+private val INTO = Regex("[\\W_]to[\\W_]", RegexOption.IGNORE_CASE)
+
+/**
+ * The log curve that a LUT is made for, by what its name and its notes say. Curve.REC709 stands for the log of another camera. Null
+ * when they name no curve or more than one: then only the user knows.
+ */
+internal fun curveNamed(texts: List<String>): Curve? = texts.flatMap { text ->
+    LOG_NAME.findAll(text.split(INTO, 2)[0]).map { if (it.groups[1] != null) Curve.OLOG2 else if (it.groups[2] != null) Curve.LOGC3 else Curve.REC709 }
+}.distinct().singleOrNull()
 
 /** By hand, because the largest tables have 800,000 numbers. */
 private class Reader(private val file: ByteArray) {

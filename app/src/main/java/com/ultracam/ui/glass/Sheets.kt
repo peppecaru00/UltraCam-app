@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
@@ -41,6 +42,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,6 +65,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -95,6 +98,7 @@ import com.ultracam.R
 import com.ultracam.SHADED_AIDS
 import com.ultracam.WhiteBalance
 import com.ultracam.Zoom
+import com.ultracam.look.LOGS
 import com.ultracam.look.Luts
 import com.ultracam.ui.Best
 import com.ultracam.ui.Body
@@ -115,10 +119,12 @@ import com.ultracam.ui.LutShelf
 import com.ultracam.ui.Message
 import com.ultracam.ui.SMOOTH_ISO_CLICK
 import com.ultracam.ui.Space
+import com.ultracam.ui.Tip
 import com.ultracam.ui.chosen
 import com.ultracam.ui.Stop
 import com.ultracam.ui.TINT_STOPS
 import com.ultracam.ui.Type
+import com.ultracam.ui.curveName
 import com.ultracam.ui.durationText
 import com.ultracam.ui.focusStops
 import com.ultracam.ui.formatAngle
@@ -164,49 +170,55 @@ internal fun LensCaps.offers(sheet: Sheet, pro: Boolean) = when (sheet) {
 }
 
 private val SHEET_CORNER = 34.dp
+private val NOTHING = GenericShape { _, _ -> }
 
-/** The glass of [Sheets]. It has no place while nothing is open. */
+/** The glass of the [Sheets] that open out of [door]. It has no place while none of them is open. */
 @Stable
-internal class SheetGlass {
+internal class SheetGlass(val door: Door) {
     private val risen = Animatable(0f)
-    private var door: Door? = null
+
+    /** Goes to 0 when something else opens before this has become the key again. */
+    val seen = Animatable(1f)
+
+    /** Whether it is still so large that the keys can't come back. */
+    val covers get() = pane.place.let { it != null && it.height > 2 * door.place.height }
 
     /** Whether it goes instead of becoming the key again. */
     var leaves = false
 
     /** Early glass and long glass: only at the key it lies down. */
-    val pane = Pane(SHEET_CORNER, there = { if (leaves) risen.value else 1f }, lifted = { risen.value * (2 - risen.value) })
+    val pane = Pane(SHEET_CORNER, there = { seen.value * if (leaves) risen.value else 1f }, lifted = { risen.value * (2 - risen.value) })
 
-    /** Takes the place of the glass that [next] has, exactly as that looks at the moment. */
-    suspend fun take(next: Door) {
+    /** Takes the place of the glass that the key has, exactly as that looks at the moment. */
+    suspend fun take() {
         if (pane.at == null) {
-            risen.snapTo(1 - sqrt(1 - (next.pane?.lifted?.invoke() ?: 0f).coerceIn(0f, 1f)))
-            pane.at = Animatable(next.place, Rect.VectorConverter)
+            risen.snapTo(1 - sqrt(1 - (door.pane?.lifted?.invoke() ?: 0f).coerceIn(0f, 1f)))
+            seen.snapTo(door.pane?.there?.invoke() ?: 1f)
+            pane.at = Animatable(door.place, Rect.VectorConverter)
         }
-        door?.given = false
-        next.given = true
-        door = next
+        door.given = true
     }
 
     /** Not in the caller's own [scope]: what is stopped from there would lose its speed, and here it only gets another goal. */
     fun go(to: Rect, open: Boolean, scope: CoroutineScope) = listOf(
         scope.launch { risen.animateTo(if (open) 1f else 0f, Motion.smooth()) },
         scope.launch { pane.at?.animateTo(to, if (open) liquid else closing) },
+        scope.launch { if (open) seen.animateTo(1f, Motion.away()) },
     )
 
     fun giveBack() {
         pane.at = null
-        door?.given = false
-        door = null
+        door.given = false
     }
 }
 
 /**
- * One piece of glass for everything that opens. It takes over that of [door], flows from the shape of one sheet into that of the next, and
- * ends as the key again, which is at [home] then. What is on a sheet grows with the glass, because it gets [content]'s modifier.
+ * One piece of glass for everything that opens out of one key. It takes over that of the key, flows from the shape of one sheet into that of
+ * the next, and ends as the key again, which is at [home] then, or goes when something else opens meanwhile, [aside] from this. What is on a
+ * sheet grows with the glass, because it gets [content]'s modifier.
  */
 @Composable
-internal fun Sheets(open: Sheet, door: Door, home: Rect, moving: SheetGlass, content: @Composable BoxScope.(Sheet, Modifier) -> Unit) {
+internal fun Sheets(open: Sheet, aside: Boolean, home: Rect, moving: SheetGlass, content: @Composable BoxScope.(Sheet, Modifier) -> Unit) {
     val current by rememberUpdatedState(open)
     val scope = rememberCoroutineScope()
     var goal by remember { mutableStateOf<Rect?>(null) }
@@ -220,10 +232,11 @@ internal fun Sheets(open: Sheet, door: Door, home: Rect, moving: SheetGlass, con
             delay(APPEARING_MS) // until the key is back below it
             moving.giveBack()
         } else if (to != null) {
-            moving.take(door)
+            moving.take()
             moving.go(to, true, scope)
         }
     }
+    LaunchedEffect(aside) { moving.seen.animateTo(if (aside) 0f else 1f, Motion.away()) }
     GlassPane(moving.pane)
     Changing(open, Modifier.fillMaxSize(), key = { if (it.dial) "dial" else it.name }) { sheet, there ->
         var place by remember { mutableStateOf(Rect.Zero) }
@@ -240,6 +253,9 @@ internal fun Sheets(open: Sheet, door: Door, home: Rect, moving: SheetGlass, con
                         clipRect(shown.left, shown.top, shown.right, shown.bottom) { this@drawWithContent.drawContent() }
                     }
                     .graphicsLayer {
+                        // Nobody sees it any more, and a tap is meant for the key below it.
+                        clip = current != sheet && seen(there.value) == 0f && !moving.covers
+                        if (clip) shape = NOTHING
                         val shown = moving.pane.place ?: return@graphicsLayer
                         if (place.width > 0) scaleX = shown.width / place.width
                         scaleY = scaleX
@@ -248,6 +264,8 @@ internal fun Sheets(open: Sheet, door: Door, home: Rect, moving: SheetGlass, con
                         translationY = shown.top - place.top
                     }
                     .appearing(there)
+                    // What goes changes nothing any more.
+                    .pointerInput(sheet) { awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { if (current != sheet) it.consume() } } }
                     // Only outside of it a tap closes.
                     .clickable(null, null) {},
             )
@@ -271,13 +289,16 @@ internal fun FormatSheet(settings: CameraSettings, caps: LensCaps, secondsLeft: 
 internal fun LookSheet(
     settings: CameraSettings, caps: LensCaps, luts: Luts, shelf: LutShelf, recording: Boolean, modifier: Modifier, update: ((CameraSettings) -> CameraSettings) -> Unit,
 ) = Column(modifier.fillMaxWidth().padding(top = Space.s)) {
-    val names by luts.names.collectAsStateWithLifecycle()
+    val names = luts.curves.collectAsStateWithLifecycle().value.keys
     val look = settings.look
     var removing by remember(look) { mutableStateOf(false) }
     shelf.problem?.let { Box(Modifier.padding(Space.s)) { Message(it, shelf::forgetProblem) } }
-    Swap(removing && !recording) { asks ->
+    Swap(shelf.asked ?: (removing && !recording)) { asks ->
         Row(Modifier.fillMaxWidth().height(KEY_SIZE).padding(start = INSET), verticalAlignment = Alignment.CenterVertically) {
-            if (asks) {
+            if (asks is String) {
+                Text(stringResource(R.string.lut_made_for, asks), Modifier.weight(1f), style = Type.format, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                for (curve in LOGS) Answer(stringResource(curveName(curve)), Hand) { shelf.answer(curve) }
+            } else if (asks == true) {
                 Text(stringResource(R.string.remove_lut, look), Modifier.weight(1f), style = Type.format, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                 Answer(stringResource(R.string.keep), Engraved) { removing = false }
                 Answer(stringResource(R.string.remove), Hand) { shelf.remove(look) }
@@ -302,7 +323,6 @@ internal fun LookSheet(
     val all = listOf(LOOK_NONE, LOOK_REC709) + names
     // A look that is in the clip stays until that ends.
     val possible = !recording || caps.burnt == null
-    fun choose(name: String) = update { it.copy(look = name) }
     val drop = rememberDrop(all.indexOf(look), all.size, CHOICE_GROWS)
     val line = rememberScrollState()
     val side = INSET - CHOICE_SIDE
@@ -315,21 +335,32 @@ internal fun LookSheet(
         if (shown) line.animateScrollTo(to.roundToInt()) else line.scrollTo(to.roundToInt())
         shown = true
     }
-    Row(
-        Modifier.fillMaxWidth().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
-            drawContent()
-            // The corners of the glass are round. Where the line ends there is nothing to hide, and a drop needs the room.
-            val soft = before / size.width
-            fun end(more: Int) = Color.Black.copy(alpha = 1 - (more / before).coerceIn(0f, 1f))
-            drawRect(Brush.horizontalGradient(0f to end(line.value), soft to Color.Black, 1 - soft to Color.Black, 1f to end(line.maxValue - line.value)), blendMode = BlendMode.DstIn)
-        }.horizontalScroll(line).padding(start = side, top = Space.m, end = side, bottom = Space.l)
-            .drop(drop, { possible }, { choose(all[it]) }, slides = line.maxValue > 0) { at, rests -> if (look in all) chosen(rests, at) },
-    ) {
-        all.forEachIndexed { i, name ->
-            Cell(
-                if (name == LOOK_NONE) stringResource(R.string.look_none) else name, drop.lights(i),
-                Modifier.selectable(name == look, possible, Role.RadioButton) { choose(name) }, possible || name == look,
-            ) { drop.put(i, it, CHOICE_LIES) }
+    // So is one that was refused, with why above it.
+    var refused by remember { mutableIntStateOf(-1) }
+    shelf.refused?.let { refused = all.indexOf(it) }
+    val there = drop.places[refused].takeIf { shelf.refused != null }
+    LaunchedEffect(there) { if (there != null) line.animateScrollTo((before + there.center.x - line.viewportSize / 2).roundToInt()) }
+    Box {
+        Row(
+            Modifier.fillMaxWidth().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+                drawContent()
+                // The corners of the glass are round. Where the line ends there is nothing to hide, and a drop needs the room.
+                val soft = before / size.width
+                fun end(more: Int) = Color.Black.copy(alpha = 1 - (more / before).coerceIn(0f, 1f))
+                drawRect(Brush.horizontalGradient(0f to end(line.value), soft to Color.Black, 1 - soft to Color.Black, 1f to end(line.maxValue - line.value)), blendMode = BlendMode.DstIn)
+            }.horizontalScroll(line).padding(start = side, top = Space.m, end = side, bottom = Space.l)
+                .drop(drop, { possible && all.getOrNull(it)?.let(shelf::fits) == true }, { shelf.choose(all[it]) }, slides = line.maxValue > 0) { at, rests -> if (look in all) chosen(rests, at) },
+        ) {
+            all.forEachIndexed { i, name ->
+                Cell(
+                    if (name == LOOK_NONE) stringResource(R.string.look_none) else name, drop.lights(i),
+                    Modifier.selectable(name == look, possible, Role.RadioButton) { shelf.choose(name) }, (possible || name == look) && !shelf.refuses(name),
+                ) { drop.put(i, it, CHOICE_LIES) }
+            }
+        }
+        Tip(shelf.tip(), Space.m) { room, half ->
+            val edge = half + before.roundToInt()
+            (before + (drop.places[refused]?.center?.x ?: 0f) - line.value).roundToInt().coerceIn(edge, room - edge)
         }
     }
 }

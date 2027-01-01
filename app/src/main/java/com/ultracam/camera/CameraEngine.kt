@@ -924,7 +924,7 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
         throw IOException("This phone can't prepare this kind of recording right now.", e)
     }
 
-    /** What clips in Rec.709 go through, null for the others. One of a LUT that is gone has our own look, as the viewfinder will at once. */
+    /** What clips in Rec.709 go through, null for the others. One of a LUT that is gone or made for another curve has our own look, as the viewfinder will at once. */
     private fun look(s: CameraSettings): FloatArray? = camera(s).info.run {
         val curve = developed(s)?.takeIf { label(s) == null } ?: return null
         burnt(s)?.let { lookTable(lutsOf(context), it, curve) } ?: rec709Table(curve)

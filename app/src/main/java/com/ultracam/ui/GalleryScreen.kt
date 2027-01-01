@@ -309,7 +309,7 @@ fun GalleryScreen(queue: Boolean, onQueue: (Boolean) -> Unit, onClose: () -> Uni
                 val there = LocalThere.current
                 Box(Modifier.fillMaxSize().background(Band).clickable(null, null) { exporting = false }.displayCutoutPadding()) {
                     val rising = Modifier.graphicsLayer { translationY = (1 - there.value) * size.height }
-                    ExportPanel(Modifier.align(Alignment.BottomEnd).then(rising), { export(selected.toList(), it) }, { exporting = false }, selected.size.coerceAtLeast(1), log = selected.any { it.kind == ClipKind.MOVIE })
+                    ExportPanel(Modifier.align(Alignment.BottomEnd).then(rising), { export(selected.toList(), it) }, { exporting = false }, selected.size.coerceAtLeast(1), logs = selected.filter { it.kind == ClipKind.MOVIE }.map { it.log }.toSet().ifEmpty { null })
                 }
             }
         }

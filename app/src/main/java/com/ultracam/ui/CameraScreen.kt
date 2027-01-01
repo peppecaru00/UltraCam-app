@@ -60,6 +60,7 @@ import com.ultracam.LOOK_NONE
 import com.ultracam.Phase
 import com.ultracam.R
 import com.ultracam.WhiteBalance
+import com.ultracam.look.LOGS
 import com.ultracam.look.Luts
 import com.ultracam.ui.glass.Motion
 import kotlin.math.abs
@@ -107,7 +108,7 @@ fun CameraScreen(
     val close = { requested = Open.NOTHING }
     val toggle = { target: Open -> requested = if (open == target) Open.NOTHING else target }
 
-    val shelf = rememberLutShelf(luts, state.settings?.look) { look -> controller.update { it.copy(look = look) } }
+    val shelf = rememberLutShelf(luts, state.settings?.look, state.caps?.curve?.let(::setOf) ?: LOGS) { look -> controller.update { it.copy(look = look) } }
 
     // While recording, back only closes what is open: leaving the app by accident would end the clip.
     BackHandler(open != Open.NOTHING || recording, close)

@@ -60,6 +60,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsContext
 import androidx.compose.ui.graphics.ImageBitmap
@@ -117,6 +118,7 @@ import com.ultracam.R
 import com.ultracam.RecordingStats
 import com.ultracam.camera.closestLens
 import com.ultracam.clips.clipsOf
+import com.ultracam.look.LOGS
 import com.ultracam.look.Luts
 import com.ultracam.ui.Body
 import com.ultracam.ui.DCG_TALL
@@ -266,13 +268,14 @@ fun GlassScreen(
     // A choice can give the picture another shape, which moves the keys at the top. What is open stays where it is.
     var heldTop by remember { mutableStateOf<Dp?>(null) }
     // Nothing stands under or shines through what is open, also while that shrinks back into its key.
-    val moving = remember { SheetGlass() }
-    SideEffect { moving.leaves = from == valuesKey && settings?.pro != true }
-    val covered by remember { derivedStateOf { moving.pane.place.let { it != null && it.height > 2 * from.place.height } } }
+    // Each key has a glass of its own, so that a menu never comes out of the key that another one is still going back into.
+    val sheets = remember { listOf(formatKey, controlsKey, valuesKey).map(::SheetGlass) }
+    SideEffect { sheets.last().leaves = settings?.pro != true }
+    val covered by remember { derivedStateOf { sheets.any { it.covers } } }
     val clear = open == Sheet.NONE && !covered
     // The small pill for focus only takes the place of the values.
     val around = clear || open == Sheet.FOCUS
-    val shelf = rememberLutShelf(luts, settings?.look) { look -> controller.update { it.copy(look = look) } }
+    val shelf = rememberLutShelf(luts, settings?.look, state.caps?.curve?.let(::setOf) ?: LOGS) { look -> controller.update { it.copy(look = look) } }
     val freshClip = rememberFreshClip(state.lastClip)
     val newest = rememberNewest(state.lastClip, ready)
     val landing = remember { Landing() }
@@ -383,7 +386,9 @@ fun GlassScreen(
                 }
                 val (turn, turned) = rememberTurn(rotation)
                 val upright = maxWidth - 20.dp
-                Sheets(open, from, if (from == valuesKey) from.place else from.place.translate(0f, moved), moving) { sheet, surface ->
+                for (moving in sheets) Sheets(
+                    if (moving.door == from) open else Sheet.NONE, moving.door != from && open != Sheet.NONE, moving.door.place.translate(0f, if (moving.door == valuesKey) 0f else moved), moving,
+                ) { sheet, surface ->
                     if (settings == null || caps == null) return@Sheets
                     // Each opens where its key is.
                     val corner = sheet == Sheet.CONTROLS || sheet == Sheet.LOOK
@@ -425,7 +430,7 @@ internal fun TallyLight(on: Boolean) {
         if (lit.value <= 0f) return@drawBehind
         val round = view.rootWindowInsets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius?.toFloat() ?: 0f
         // Its outer half is off the screen, so that no gap is left at corners of a slightly other shape.
-        drawRoundRect(Record, cornerRadius = CornerRadius(round), alpha = lit.value.coerceAtMost(1f), style = Stroke(2 * TALLY.toPx()))
+        drawPath(squircle(size.toRect(), round), Record, lit.value.coerceAtMost(1f), Stroke(2 * TALLY.toPx()))
     })
 }
 

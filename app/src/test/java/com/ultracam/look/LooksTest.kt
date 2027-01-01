@@ -1,7 +1,9 @@
 package com.ultracam.look
 
+import com.ultracam.Curve
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -100,6 +102,29 @@ class LooksTest {
         assertEquals("rec.709 2", lutName("rec.709.cube", emptyList()))
         assertEquals("Film 3", lutName("Film.cube", listOf("Film", "Film 2")))
         assertEquals("x".repeat(59), lutName("x".repeat(59) + "😀.cube", emptyList()))
+    }
+
+    @Test
+    fun `a LUT is for the one log curve that it names`() {
+        fun named(name: String, vararg notes: String) = curveNamed(listOf(name) + notes)
+        // Names of real files.
+        for (name in listOf("ARRI LogC to Linear.cube", "AlexaV3_K1S1_LogC2Video_Rec709_EE.cube", "ARRI_LogC3_to_Rec709_Alexa35.cube", "Film Log C3", "3D LogC3 look")) assertEquals(name, Curve.LOGC3, named(name))
+        for (name in listOf("O-Log2 to Rec709.cube", "OPPO_OLog2_709.cube", "film o_log_2")) assertEquals(name, Curve.OLOG2, named(name))
+        for (name in listOf("ALog to ARRI Log C.cube", "ARRI_LogC4-to-Gamma24.cube", "SLog3SGamut3.CineToSLog2-709.cube", "FLog2C_to_ETERNA_VLog.cube", "V-Log to V-709.cube", "DJI_X7_DLOG2Rec709.cube", "C-Log3", "RWG_Log3G10_to_REC709")) {
+            assertEquals(name, Curve.REC709, named(name))
+        }
+        // They don't say what goes in, or only what comes out.
+        for (name in listOf("Teal & Orange.cube", "AnalogColor", "Analog Cinema", "Rec709 to LogC3.cube", "Eterna A7s3 Sl2sg3c.cube", "Linear_to_O-Log2", "OLog film")) assertNull(name, named(name))
+        // The notes know it, or they say something else than the name.
+        assertEquals(Curve.LOGC3, named("K1S1.cube", "TITLE \"AlexaV3 K1S1 LogC to Video Rec709\""))
+        assertNull(named("ARRI_LogC2Video_Classic709_VLog.cube", "#LUMIXPHOTOSTYLE VLOG"))
+        assertEquals(listOf("TITLE \"A LogC\"", "# b"), notes("TITLE \"A LogC\"\r\n  # b\rLUT_3D_SIZE 2\n0 0 0".toByteArray()))
+    }
+
+    @Test
+    fun `the curve of a LUT is kept with its file`() {
+        val files = arrayOf(lutFile("b", Curve.OLOG2), lutFile("B 2", Curve.LOGC3), lutFile("a", null), "part", "Old LogC3.lut", "V-Log.lut")
+        assertEquals(listOf("a" to null, "b" to Curve.OLOG2, "B 2" to Curve.LOGC3, "Old LogC3" to Curve.LOGC3, "V-Log" to Curve.REC709), lutsIn(files).toList())
     }
 
     @Test

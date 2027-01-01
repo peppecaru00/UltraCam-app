@@ -37,7 +37,7 @@ class Shading(private val luts: Luts) {
     private var gain = 1f
 
     /**
-     * Null when nothing changes. [look] is as in CameraSettings; the name of a LUT that is gone counts as LOOK_NONE.
+     * Null when nothing changes. [look] is as in CameraSettings; the name of a LUT that is gone or made for another curve counts as LOOK_NONE.
      * A picture that isn't log, with [curve] null or REC709, gets no look; in REC709 it can still be made brighter. [clipCode]: see LensCaps. [dataSpace] is what
      * SurfaceTexture.getDataSpace() tells about the viewfinder's picture once it has one; for clips it isn't needed.
      */
@@ -48,7 +48,7 @@ class Shading(private val luts: Luts) {
         val log = curve.takeIf { it != Curve.REC709 }
         // False colour takes the place of the look.
         val looks = log != null && Aid.FALSE_COLOUR !in drawn
-        val lut = if (looks) luts.load(look) else null
+        val lut = log?.takeIf { looks }?.let { luts.load(look, it) }
         val rec709 = looks && look == LOOK_REC709
         val wanted = listOf(rec709, lut, curve, drawn, source, clipCode, dataSpace)
         if (wanted != last.first) {

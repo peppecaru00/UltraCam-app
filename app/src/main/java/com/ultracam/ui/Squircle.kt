@@ -91,7 +91,7 @@ internal const val EDGE = """
     }
 """
 
-private const val STEPS = 16
+private const val STEPS = 32
 
 /** Light in the shape of a key with round ends, as large as what draws it or in another [place] of that. */
 internal fun DrawScope.glow(light: Color, place: Rect = Rect(Offset.Zero, size)) {

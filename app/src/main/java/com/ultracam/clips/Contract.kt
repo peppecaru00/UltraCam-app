@@ -15,6 +15,8 @@ enum class ClipKind { MOVIE, UCRAW, CINEMADNG }
 data class Clip(val file: Uri, val name: String, val kind: ClipKind, val takenMs: Long, /** Null when only counting would tell. */ val bytes: Long?) {
     /** Movies have no label for this curve. */
     val isLogC3 get() = name.substringBeforeLast('.').endsWith("_LogC3")
+    /** Of a movie that is in one. */
+    val log get() = if (isLogC3) Curve.LOGC3 else Curve.OLOG2
 }
 
 /** What only opening a clip tells. [width] and [height] are as it is shown, so already turned. */

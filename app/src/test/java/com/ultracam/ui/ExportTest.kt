@@ -17,7 +17,7 @@ class ExportTest {
             val settled = ExportSettings(codec, curve = curve, look = look, ev = 1f, kelvin = 4000).settled()
             assertEquals(codec, settled.codec)
             if (codec == Codec.H264) assertTrue(settled.look != LOOK_NONE)
-            assertTrue(curvesFor(settled).let { it.isEmpty() || settled.curve in it })
+            assertEquals(codec != Codec.RAW && settled.look == LOOK_NONE, settled.curve in curvesFor(settled))
             assertEquals(settled, settled.settled())
         }
         val allowed = ExportSettings(Codec.APV, curve = Curve.LOGC3, look = LOOK_NONE)

@@ -219,7 +219,9 @@
     <string name="start_at">Start %1$s</string>
     <string name="end_at">End %1$s</string>
     <string name="from_to">%1$s to %2$s</string>
-    <string name="lut_curve">Curve of the LUT</string>
+    <string name="lut_made_for">%1$s is for</string>
+    <string name="lut_only">%1$s only</string>
+    <string name="lut_foreign">Other cameras only</string>
     <string name="full">Full</string>
     <string name="half">Half</string>
     <string name="half_size">half size</string>

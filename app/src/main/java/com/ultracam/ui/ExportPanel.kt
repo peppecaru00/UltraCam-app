@@ -34,6 +34,7 @@ import com.ultracam.LOOK_NONE
 import com.ultracam.LOOK_REC709
 import com.ultracam.R
 import com.ultracam.clips.ExportSettings
+import com.ultracam.look.LOGS
 import com.ultracam.look.Luts
 import com.ultracam.ui.glass.Passing
 import kotlin.math.roundToInt
@@ -41,9 +42,9 @@ import kotlin.math.roundToInt
 private val EXPORT_CODECS = listOf(Codec.RAW, Codec.APV, Codec.HEVC10, Codec.H264)
 private const val DAYLIGHT = 5600
 
-/** None when the choice would change nothing. For a LUT it is the curve that the LUT was made for. */
+/** None when the choice would change nothing. A look decides it by itself. */
 fun curvesFor(settings: ExportSettings): List<Curve> = when {
-    settings.codec == Codec.RAW || settings.look == LOOK_REC709 -> emptyList()
+    settings.codec == Codec.RAW || settings.look != LOOK_NONE -> emptyList()
     else -> listOf(Curve.LOGC3, Curve.OLOG2)
 }
 
@@ -74,19 +75,25 @@ private fun SharedPreferences.lastExport() = ExportSettings().let { usual ->
 }
 
 /**
- * How to export [count] clips, [log] when they are movies in a log curve. [look] is the one a clip is shown with, and [onLook] shows another.
+ * How to export [count] clips, in [logs] when they are movies in log curves. [look] is the one a clip is shown with, and [onLook] shows another.
  * [trim] is a line for a single one, whose picture tells where to cut.
  */
 @Composable
 fun ExportPanel(
-    modifier: Modifier, onExport: (ExportSettings) -> Unit, onClose: () -> Unit, count: Int = 1, log: Boolean = false, look: String? = null, onLook: (String) -> Unit = {},
+    modifier: Modifier, onExport: (ExportSettings) -> Unit, onClose: () -> Unit, count: Int = 1, logs: Set<Curve>? = null, look: String? = null, onLook: (String) -> Unit = {},
     trim: @Composable () -> Unit = {},
 ) {
     val context = LocalContext.current
     val choices = remember { galleryChoices(context) }
     val luts = lutsOf(context)
-    var settings by remember { mutableStateOf(choices.lastExport().let { if (log) it.forLog(look) else it }) }
-    val shelf = rememberLutShelf(luts, settings.look) { settings = settings.copy(look = it).settled() }
+    val log = logs != null
+    // No LUT fits movies in different curves, while RAW is developed in the one that its LUT is made for.
+    val curves = if (logs == null) LOGS else if (logs.size > 1) emptySet() else logs
+    fun ExportSettings.wearing(look: String) = copy(look = look, curve = luts.curves.value[look] ?: curve).settled()
+    var settings by remember {
+        mutableStateOf(choices.lastExport().let { if (log) it.forLog(look) else it }.let { it.wearing(if (luts.fits(it.look, curves)) it.look else LOOK_REC709) })
+    }
+    val shelf = rememberLutShelf(luts, settings.look, curves) { settings = settings.wearing(it) }
     if (log) LaunchedEffect(settings.look) { onLook(settings.look) }
     Panel(
         {
@@ -116,11 +123,11 @@ fun ExportPanel(
 /** How a clip becomes a film. One that is [log] already has its light and its curve. */
 @Composable
 private fun Development(settings: ExportSettings, luts: Luts, shelf: LutShelf, log: Boolean, onSettings: (ExportSettings) -> Unit) {
-    Looks(settings.look, luts, shelf, true, settings.codec != Codec.H264 && !log) { onSettings(settings.copy(look = it).settled()) }
+    Looks(settings.look, luts, shelf, settings.codec != Codec.H264 && !log)
     AddLut(shelf)
     val curves = (if (log) emptyList() else curvesFor(settings)).associateWith { stringResource(curveName(it)) }
     Passing(curves.takeIf { it.isNotEmpty() }) {
-        Choices(stringResource(if (settings.look == LOOK_NONE) R.string.curve else R.string.lut_curve), it.keys.toList(), settings.curve, it::getValue) { curve -> onSettings(settings.copy(curve = curve)) }
+        Choices(stringResource(R.string.curve), it.keys.toList(), settings.curve, it::getValue) { curve -> onSettings(settings.copy(curve = curve)) }
     }
     val full = stringResource(R.string.full)
     val half = stringResource(R.string.half)

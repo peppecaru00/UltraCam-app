@@ -89,7 +89,7 @@ This is about **video**. UltraCam doesn't take photos.
 
 ### LUTs
 
-Load any `.cube` file and see your log picture through it. Leave **Burn in** off to keep the log clip clean for grading, or turn it on to get a finished Rec.709 clip straight from the camera.
+Load any `.cube` file and see your log picture through it. Each LUT is matched to the curve it is made for, **LogC3** or **O-Log2**, so the wrong one is never applied; when the file doesn't say, the app asks you once. Leave **Burn in** off to keep the log clip clean for grading, or turn it on to get a finished Rec.709 clip straight from the camera.
 
 ### Two modes
 
