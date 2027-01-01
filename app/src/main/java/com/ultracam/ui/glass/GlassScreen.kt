@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.GraphicsContext
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -109,6 +110,7 @@ import com.ultracam.CameraController
 import com.ultracam.CameraSettings
 import com.ultracam.CameraState
 import com.ultracam.Codec
+import com.ultracam.Curve
 import com.ultracam.FrameSize
 import com.ultracam.Lens
 import com.ultracam.LensCaps
@@ -117,9 +119,14 @@ import com.ultracam.Phase
 import com.ultracam.R
 import com.ultracam.RecordingStats
 import com.ultracam.camera.closestLens
+import com.ultracam.camera.code
 import com.ultracam.clips.clipsOf
+import com.ultracam.look.BAND_COLOURS
+import com.ultracam.look.BANDS
+import com.ultracam.look.CLOSE
 import com.ultracam.look.LOGS
 import com.ultracam.look.Luts
+import com.ultracam.look.stops
 import com.ultracam.ui.Body
 import com.ultracam.ui.DCG_TALL
 import com.ultracam.ui.Engraved
@@ -147,6 +154,7 @@ import com.ultracam.ui.codecName
 import com.ultracam.ui.compressionName
 import com.ultracam.ui.curveName
 import com.ultracam.ui.durationText
+import com.ultracam.ui.formatStops
 import com.ultracam.ui.formatTimer
 import com.ultracam.ui.kindName
 import com.ultracam.ui.lutsOf
@@ -156,6 +164,7 @@ import com.ultracam.ui.rememberLabelAngle
 import com.ultracam.ui.rememberLutShelf
 import com.ultracam.ui.rememberPhoneRotation
 import com.ultracam.ui.shortSize
+import com.ultracam.ui.signed
 import com.ultracam.ui.soundLevel
 import com.ultracam.ui.squircle
 import com.ultracam.ui.thumb
@@ -163,6 +172,7 @@ import com.ultracam.ui.toggleRecording
 import com.ultracam.ui.upright
 import kotlin.math.exp
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -415,6 +425,21 @@ fun GlassScreen(
                         sheet.dial -> DialSheet(sheet, settings, caps, slower, angle, place, controller::update, ::show)
                     }
                 }
+                // It stays while a value is changed, but not under a menu from the keys above it.
+                val menus by remember { derivedStateOf { sheets.any { it.door != valuesKey && it.covers } } }
+                val log = caps?.viewCurve.takeIf { it != Curve.REC709 }
+                val aside = turn % 180 != 0
+                Box(Modifier.fillMaxSize().padding(start = EDGE, top = keysTop + KEYS_ROOM, end = EDGE, bottom = VALUES_BOTTOM + VALUES)) {
+                    Shown(
+                        settings != null && Aid.FALSE_COLOUR in settings.aids && log != null && low && !menus && turn == rotation,
+                        Modifier.align(if (aside) Alignment.TopCenter else Alignment.CenterEnd),
+                    ) {
+                        // As it was, while it goes.
+                        val last = remember { arrayOf(Curve.OLOG2 to 0f) }
+                        if (log != null && caps != null) last[0] = log to log.stops(caps.clipCode.toDouble()).toFloat().coerceAtMost(SCALE_TOP)
+                        last[0].let { (curve, white) -> FalseColourScale(curve, white, turn >= 180, Modifier.turned(turn)) }
+                    }
+                }
                 TallyLight(recording)
             }
         }
@@ -595,6 +620,48 @@ internal fun FalseColourIcon(on: Boolean, modifier: Modifier = Modifier) {
         }
     })
 }
+
+/** What false colour paints at which brightness, in stops above middle grey. Above [white] everything is lost. The bar is on the outer side, which can be the [left] one. */
+@Composable
+private fun FalseColourScale(log: Curve, white: Float, left: Boolean, modifier: Modifier) =
+    Row(modifier.glass(16.dp, flat = true).padding(8.dp).semantics(mergeDescendants = true) {}, Arrangement.spacedBy(6.dp)) {
+        fun down(stops: Float) = (SCALE_TOP - stops) / (SCALE_TOP - SCALE_END)
+        val bar = @Composable {
+            Spacer(Modifier.size(9.dp, SCALE).clip(PILL).drawBehind {
+                fun band(from: Float, to: Float, colour: Int) = drawRect(Color(0xFF000000 or colour.toLong()), Offset(0f, size.height * down(to)), Size(size.width, size.height * (down(from) - down(to))))
+                // Between the colours the picture is grey.
+                drawRect(Brush.verticalGradient((SCALE_TOP.toInt() downTo SCALE_END.toInt()).map { stops -> lerp(Color.Black, Color.White, log.code(0.18 * 2.0.pow(stops)).toFloat()) }))
+                val (black, dark, grey, skin) = BAND_COLOURS
+                band(SCALE_END, BANDS[0], black)
+                band(BANDS[0], BANDS[1], dark)
+                band(BANDS[2], BANDS[3], grey)
+                band(BANDS[4], BANDS[5], skin)
+                band(white - CLOSE, white, BAND_COLOURS[4])
+                band(white, SCALE_TOP, BAND_COLOURS[5])
+            })
+        }
+        if (left) bar()
+        Box(Modifier.height(SCALE)) {
+            for ((stops, text, name) in listOf(
+                Triple(white, formatStops(white), R.string.band_lost), Triple(1f, signed(1), R.string.band_skin), Triple(0f, signed(0), R.string.band_grey),
+                Triple(BANDS[1], signed(BANDS[1].toInt()), R.string.band_dark), Triple(BANDS[0], signed(BANDS[0].toInt()), R.string.band_black),
+            )) Row(
+                Modifier.align(if (left) Alignment.TopStart else Alignment.TopEnd).layout { measurable, room ->
+                    val line = measurable.measure(room.copy(minHeight = 0))
+                    layout(line.width, line.height) { line.place(0, (SCALE.toPx() * down(stops) - line.height / 2f).roundToInt()) }
+                },
+                Arrangement.spacedBy(3.dp),
+            ) {
+                Text(text, style = Type.small)
+                Text(stringResource(name), color = Faint, style = Type.small)
+            }
+        }
+        if (!left) bar()
+    }
+
+private val SCALE = 210.dp
+private const val SCALE_TOP = 8f
+private const val SCALE_END = -7f
 
 /**
  * The focal lengths there are on this side of the phone, and a drop that lifts off, goes to the chosen one and lies down there. Hidden when there is only one.

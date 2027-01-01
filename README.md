@@ -84,7 +84,8 @@ This is about **video**. UltraCam doesn't take photos.
 - Autofocus on the whole picture, the centre or a fixed spot
 - Tracking of **eyes, faces or heads**, even from behind, on the phone's neural processor
 - Tap to focus and measure light, hold to lock both
-- False colour, focus peaking, grid and torch
+- False colour with a scale in stops that shows what each colour means and where highlights are lost
+- Focus peaking, grid and torch
 - Stereo level meters, and a choice of microphones: stereo, unprocessed, top or bottom
 
 ### LUTs

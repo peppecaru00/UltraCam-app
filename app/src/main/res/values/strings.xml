@@ -142,6 +142,12 @@
     <string name="peaking">Peaking</string>
     <string name="ev_reset">Exposure %1$s stops, set to 0</string>
     <string name="false_colour">False colour</string>
+    <!-- On its scale, each after a number of stops -->
+    <string name="band_lost">lost</string>
+    <string name="band_skin">skin</string>
+    <string name="band_grey">grey</string>
+    <string name="band_dark">dark</string>
+    <string name="band_black">black</string>
     <string name="grid">Grid</string>
     <string name="follow">Follow</string>
     <string name="follow_eyes">Eyes</string>

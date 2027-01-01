@@ -1,5 +1,6 @@
 package com.ultracam.look
 
+import com.ultracam.camera.code
 import com.ultracam.Curve
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -8,6 +9,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import kotlin.math.pow
 import kotlin.system.measureTimeMillis
 
 class LooksTest {
@@ -158,5 +160,9 @@ class LooksTest {
             fun entry(i: Int) = table[i * (1 + TABLE_POINTS + TABLE_POINTS * TABLE_POINTS) * 4 + 1]
             entry(below) + (entry(below + 1) - entry(below)) * (at - below)
         }
+    }
+
+    @Test fun `the scale of false colour counts stops from middle grey`() {
+        for (log in LOGS) for (stops in listOf(-6, 0, 1, 5)) assertEquals(stops.toDouble(), log.stops(log.code(0.18 * 2.0.pow(stops))), 1e-4)
     }
 }

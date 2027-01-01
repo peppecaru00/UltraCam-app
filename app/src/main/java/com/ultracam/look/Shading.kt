@@ -18,6 +18,7 @@ import com.ultracam.camera.code
 import com.ultracam.camera.light
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.log2
 import kotlin.math.pow
 
 private val BT2020_TO_REC709 = Matrix(doubleArrayOf(1.660491, -0.587641, -0.072850, -0.124550, 1.132900, -0.008349, -0.018151, -0.100579, 1.118730))
@@ -26,6 +27,19 @@ private val AWG3_TO_REC709 = Matrix(doubleArrayOf(1.617523, -0.537287, -0.080237
 
 /** From a clip's own light to that of a Rec.709 screen. */
 internal fun toRec709(log: Curve?) = if (log == Curve.LOGC3) AWG3_TO_REC709 else BT2020_TO_REC709
+
+/** What false colour paints, as 0xRRGGBB from dark to bright: two kinds of dark, middle grey, skin, close to white, and lost. */
+internal val BAND_COLOURS = listOf(0x732699, 0x1A4DD9, 0x33B340, 0xF28CA6, 0xFFE61A, 0xE60D0D)
+
+/** In stops above middle grey: below the first two it is dark, then middle grey and skin begin and end. In a picture without log they are shares of white. */
+internal val BANDS = floatArrayOf(-6f, -5f, -1 / 3f, 1 / 3f, 2 / 3f, 4 / 3f)
+private val FLAT_BANDS = floatArrayOf(0.025f, 0.04f, 0.38f, 0.42f, 0.52f, 0.56f)
+
+/** From so many stops below white it is close to white. */
+internal const val CLOSE = 1 / 3f
+
+/** How bright [code] is in a log picture, in stops above middle grey. */
+internal fun Curve.stops(code: Double) = log2(light(code) / 0.18)
 
 /**
  * Puts a look and aids on a TextureView's picture. For the main thread. A new combination costs a few milliseconds, the
@@ -58,7 +72,7 @@ class Shading(private val luts: Luts) {
             last.second?.let {
                 // Rounding to 8 bits may leave the brightest value one code lower.
                 it.setFloatUniform("full", if (log != null) clipCode - 1.5f / 255 else 0.99f)
-                it.setFloatUniform("nearlyFull", if (log != null) log.code(log.light(clipCode.toDouble()) / 2.0.pow(1 / 3.0)).toFloat() else 0.97f)
+                it.setFloatUniform("nearlyFull", if (log != null) log.code(log.light(clipCode.toDouble()) / 2f.pow(CLOSE)).toFloat() else 0.97f)
             }
             show()
         }
@@ -101,6 +115,8 @@ class Shading(private val luts: Luts) {
             choices.entries.joinToString("") { (name, on) -> "const bool $name = $on;\n" } +
                 "const float3x3 TO_REC709 = ${toRec709.agsl()};\nconst float3x3 FROM_REC709 = ${toRec709.inverse().agsl()};\n" + SHADER,
         )
+        shader.setFloatUniform("bands", if (log != null) BANDS else FLAT_BANDS)
+        shader.setFloatUniform("colours", BAND_COLOURS.flatMap { c -> listOf(16, 8, 0).map { (c shr it and 255) / 255f } }.toFloatArray())
         shader.setFloatUniform("pixel", Resources.getSystem().displayMetrics.density / 3)
         if (lut != null) {
             shader.setInputBuffer("table", BitmapShader(lut.entries, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { filterMode = BitmapShader.FILTER_MODE_NEAREST })
@@ -128,6 +144,8 @@ uniform float3 gridFrom;
 uniform float3 gridTo;
 uniform float full;
 uniform float nearlyFull;
+uniform float bands[6];
+uniform float3 colours[6];
 uniform float pixel;
 uniform float gain;
 
@@ -203,26 +221,20 @@ float3 falseColour(float3 code) {
     float top = max(code.r, max(code.g, code.b));
     float low = min(code.r, min(code.g, code.b));
     // A log picture is lost where it is flat, and that is always white. The blue of a clear sky gets as high long before.
-    if (LOG ? low >= full && top - low < 3.5 / 255 : top >= full) return float3(0.9, 0.05, 0.05);
-    if ((LOG ? low : top) >= nearlyFull) return float3(1, 0.9, 0.1);
+    if (LOG ? low >= full && top - low < 3.5 / 255 : top >= full) return colours[5];
+    if ((LOG ? low : top) >= nearlyFull) return colours[4];
     float grey = dot(code, float3(0.2126, 0.7152, 0.0722));
-    float2 dark = float2(0.025, 0.04);
-    float2 middle = float2(0.38, 0.42);
-    float2 skin = float2(0.52, 0.56);
     float level = grey;
     if (LOG) {
         float3 light = lightOf(code);
         if (CLIP) light = light * TO_REC709;
         // Stops above middle grey.
         level = log2(max(dot(light, float3(0.2126, 0.7152, 0.0722)), 0.00001) / 0.18);
-        dark = float2(-6, -5);
-        middle = float2(-1, 1) / 3;
-        skin = float2(2, 4) / 3;
     }
-    if (level < dark.x) return float3(0.45, 0.15, 0.6);
-    if (level < dark.y) return float3(0.1, 0.3, 0.85);
-    if (level >= middle.x && level <= middle.y) return float3(0.2, 0.7, 0.25);
-    if (level >= skin.x && level <= skin.y) return float3(0.95, 0.55, 0.65);
+    if (level < bands[0]) return colours[0];
+    if (level < bands[1]) return colours[1];
+    if (level >= bands[2] && level <= bands[3]) return colours[2];
+    if (level >= bands[4] && level <= bands[5]) return colours[3];
     return float3(grey);
 }
 
