@@ -24,7 +24,7 @@ struct ImageDesc { Uint type; size_t width, height, depth, arraySize, rowPitch, 
 
 constexpr Flags kGpu = 1 << 2, kReadWrite = 1 << 0, kWriteOnly = 1 << 1, kReadOnly = 1 << 2, kUseHostPointer = 1 << 3, kAllocateHostPointer = 1 << 4, kCopyHostPointer = 1 << 5;
 constexpr Flags kMapRead = 1 << 0;
-constexpr Uint kDeviceExtensions = 0x1030, kDriverVersion = 0x102D, kBinarySizes = 0x1165, kBinaries = 0x1166, kBuildLog = 0x1183, kR = 0x10B0, kRg = 0x10B2, kRgba = 0x10B5, kUnorm8 = 0x10D2, kUnorm16 = 0x10D3, kHalf = 0x10DD, kFloat = 0x10DE, kImage2d = 0x10F1, kImage3d = 0x10F2;
+constexpr Uint kDeviceExtensions = 0x1030, kBuildLog = 0x1183, kR = 0x10B0, kRg = 0x10B2, kRgba = 0x10B5, kUnorm8 = 0x10D2, kUnorm16 = 0x10D3, kHalf = 0x10DD, kFloat = 0x10DE, kImage2d = 0x10F1, kImage3d = 0x10F2;
 constexpr intptr_t kContextPerfHint = 0x40C2, kPerfHintHigh = 0x40C3; // cl_qcom_perf_hint
 constexpr intptr_t kContextPriorityHint = 0x40C9, kPriorityLow = 0x40CC; // cl_qcom_priority_hint
 
@@ -42,8 +42,6 @@ struct Library {
     Queue (*clCreateCommandQueueWithProperties)(Context, Device, const Flags *, Int *);
     Int (*clReleaseCommandQueue)(Queue);
     Program (*clCreateProgramWithSource)(Context, Uint, const char **, const size_t *, Int *);
-    Program (*clCreateProgramWithBinary)(Context, Uint, const Device *, const size_t *, const unsigned char **, Int *, Int *);
-    Int (*clGetProgramInfo)(Program, Uint, size_t, void *, size_t *);
     Int (*clBuildProgram)(Program, Uint, const Device *, const char *, void (*)(Program, void *), void *);
     Int (*clGetProgramBuildInfo)(Program, Device, Uint, size_t, void *, size_t *);
     Int (*clReleaseProgram)(Program);
@@ -72,7 +70,7 @@ struct Library {
         };
 #define FIND(name) find(name, #name)
         return FIND(clGetPlatformIDs) && FIND(clGetDeviceIDs) && FIND(clGetDeviceInfo) && FIND(clCreateContext) && FIND(clReleaseContext) &&
-            FIND(clCreateCommandQueueWithProperties) && FIND(clReleaseCommandQueue) && FIND(clCreateProgramWithSource) && FIND(clCreateProgramWithBinary) && FIND(clGetProgramInfo) &&
+            FIND(clCreateCommandQueueWithProperties) && FIND(clReleaseCommandQueue) && FIND(clCreateProgramWithSource) &&
             FIND(clBuildProgram) && FIND(clGetProgramBuildInfo) && FIND(clReleaseProgram) && FIND(clCreateKernel) && FIND(clReleaseKernel) &&
             FIND(clSetKernelArg) && FIND(clCreateBuffer) && FIND(clCreateImage) && FIND(clReleaseMemObject) && FIND(clEnqueueWriteBuffer) && FIND(clEnqueueWriteImage) && FIND(clEnqueueReadImage) &&
             FIND(clEnqueueMapBuffer) && FIND(clEnqueueUnmapMemObject) && FIND(clEnqueueNDRangeKernel) && FIND(clEnqueueMarkerWithWaitList) && FIND(clWaitForEvents) && FIND(clReleaseEvent) && FIND(clFlush) && FIND(clFinish);

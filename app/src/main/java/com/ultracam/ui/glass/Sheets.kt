@@ -5,8 +5,6 @@ import androidx.compose.animation.core.VectorConverter
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
@@ -63,7 +61,6 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -94,7 +91,6 @@ import com.ultracam.LensCaps
 import com.ultracam.R
 import com.ultracam.SHADED_AIDS
 import com.ultracam.WhiteBalance
-import com.ultracam.Zoom
 import com.ultracam.look.Luts
 import com.ultracam.ui.Best
 import com.ultracam.ui.Body
@@ -137,7 +133,6 @@ import com.ultracam.ui.upright
 import com.ultracam.ui.whiteBalanceIcon
 import com.ultracam.ui.whiteBalanceName
 import com.ultracam.ui.whiteBalances
-import com.ultracam.ui.zoomStops
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -381,28 +376,6 @@ internal val FOCUS_SCALE = 64.dp
 
 /** The curve then takes all of the height, but as a squircle and not as half a circle. */
 private val WHEEL_CORNER = 20.dp
-
-/** How far the picture is zoomed, from the widest lens to beyond the longest. A finger on it already gets the next lens ready with [onZoom]. */
-@Composable
-internal fun ZoomScale(zoom: Zoom, angle: State<Float>, modifier: Modifier, onZoom: (Float) -> Unit) {
-    val here = rememberUpdatedState(zoom.mm)
-    Box(
-        modifier.fillMaxWidth().height(FOCUS_SCALE).glass(WHEEL_CORNER, flat = true).padding(bottom = 3.dp).pointerInput(onZoom) {
-            awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false)
-                onZoom(here.value)
-            }
-        },
-    ) {
-        val spoken = stringResource(R.string.zoom_value)
-        Scale(
-            stringResource(R.string.zoom), remember(zoom.lenses, zoom.range) { zoomStops(zoom.lenses.map { it.equivalentMm }, zoom.range.endInclusive.roundToInt()) }, zoom.mm.toDouble(), manual = true, snap = false, angle,
-            spoken = { spoken.format(it.roundToInt()) }, onValue = { onZoom(it.toFloat()) }, Modifier.fillMaxSize(), ZOOM_CLICK,
-        )
-    }
-}
-
-private val ZOOM_CLICK = 10.dp
 
 // endregion
 

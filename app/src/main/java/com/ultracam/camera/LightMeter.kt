@@ -129,12 +129,6 @@ internal class AutoExposure {
         found = false
     }
 
-    /** Another lens needs [stops] more light for the same picture. */
-    fun shift(stops: Double) {
-        light += stops
-        goal += stops
-    }
-
     /** While ISO and shutter are both set by hand, so that automatic exposure starts from there afterwards. */
     fun follow(byHand: Double) {
         light = byHand
@@ -163,8 +157,7 @@ internal class AutoExposure {
     /** One step towards the goal, for every picture. [gently] so that a clip doesn't show it. False when it is there. */
     fun advance(gently: Boolean, nowMs: Long): Boolean {
         if (!moving) return false
-        // Whoever had no time for some pictures must not catch up in one step, which would be seen.
-        val seconds = ((nowMs - advancedMs) / 1000.0).coerceAtMost(0.05)
+        val seconds = (nowMs - advancedMs) / 1000.0
         advancedMs = nowMs
         val most = (if (gently) 2.5 else 12.0) * seconds
         light += ((goal - light) * (1 - exp(-seconds / if (gently) 0.5 else 0.12))).coerceIn(-most, most)
@@ -190,12 +183,6 @@ internal class Brightest {
     fun restart() {
         stops = Double.POSITIVE_INFINITY
         lately = Double.NEGATIVE_INFINITY
-    }
-
-    /** Another lens needs [by] more light for the same picture. */
-    fun shift(by: Double) {
-        stops -= by
-        lately -= by
     }
 
     /** How bright it is in a picture taken with this [light], infinite while nobody knows. */

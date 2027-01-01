@@ -5,8 +5,6 @@ import com.ultracam.Spot
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.log10
-import kotlin.math.log2
-import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /** One click of the ring. [value] is in the camera's own unit: nanoseconds, ISO, dioptres or kelvin. A [main] one stands out, and a [best] one is recommended. */
@@ -67,23 +65,6 @@ fun focusStops(nearestDioptres: Float): List<Stop> {
         Stop(1 / m, if (m == 1.0) "1 m" else if (i % 3 == 2) trimmed(m) else null)
     }.filter { it.value < nearest }
     return (far + Stop(nearest)).asReversed()
-}
-
-/** Engraved between the lenses, where there is room. */
-private val FOCAL_LENGTHS = listOf(18, 35, 50, 100, 150, 300, 400, 600)
-
-/** In octaves: closer than this two numbers would touch. */
-private const val ENGRAVED_APART = 0.3f
-
-/** From the shortest to the [longest] focal length in millimetres, ten clicks for twice as long. The [lenses]' own stand out. */
-fun zoomStops(lenses: List<Int>, longest: Int): List<Stop> {
-    val own = (lenses + longest).distinct().sorted()
-    val all = (own + FOCAL_LENGTHS.filter { mm -> mm in own.first()..longest && own.none { abs(log2(mm / it.toFloat())) < ENGRAVED_APART } }).sorted()
-    fun stop(mm: Int) = Stop(mm.toDouble(), "$mm", main = mm in lenses)
-    return all.zipWithNext().flatMap { (from, to) ->
-        val clicks = (log2(to / from.toFloat()) * 10).roundToInt().coerceAtLeast(1)
-        List(clicks) { if (it == 0) stop(from) else Stop(from * (to / from.toDouble()).pow(it / clicks.toDouble())) }
-    } + stop(all.last())
 }
 
 /** In steps of 100 K. Every 400 are engraved, which includes film's own two: 3200 for lamps and 5600 for the sun. */

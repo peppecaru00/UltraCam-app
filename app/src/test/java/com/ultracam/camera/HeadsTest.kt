@@ -104,8 +104,6 @@ class HeadsTest {
         // In a corner it moves inwards, and around a head that nearly fills the picture there is nothing to see.
         assertCorners(0f, 1 - 0.34f * shape, 0.34f, 1f, closeUp(Area(-0.05f, 0.95f, 0.15f, 1f), shape)!!)
         assertEquals(null, closeUp(Area(0.2f, 0.3f, 0.8f, 0.6f), shape))
-        // Zoomed out of the picture, only its place at the edge is left.
-        assertEquals(null, closeUp(Area(1f, 0.3f, 1f, 0.4f), shape))
     }
 
     @Test fun `a head is as large on the sensor as in the viewfinder, which isn't square`() {
