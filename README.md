@@ -10,11 +10,14 @@
 </p>
 
 <p align="center">
-  <img src="docs/viewfinder.png" width="30%" alt="PRO viewfinder with shutter, ISO, white balance, focus and four lenses">
-  <img src="docs/controls.png" width="30%" alt="Controls: LUT, torch, false colour, peaking, grid, focus tracking and stabilizer levels">
-  <img src="docs/luts.png" width="30%" alt="LUT menu with the Burn in switch turned on">
+  <img src="docs/viewfinder.jpg" width="98%" alt="UltraCam recording in landscape, with focus, white balance, ISO, shutter and sound levels">
+  <img src="docs/controls.jpg" width="49%" alt="Controls while recording: LUT, torch, false colour, peaking, grid, focus tracking and stabilizer">
+  <img src="docs/luts.jpg" width="49%" alt="LUT menu while recording">
+  <img src="docs/recording.jpg" width="98%" alt="UltraCam recording two people at a pool table in ProRes 4444">
+  <img src="docs/frame-portrait.jpg" width="49%" alt="Frame from a ProRes 4444 clip: close-up of a person with a red cap and orange glasses">
+  <img src="docs/frame-garage.jpg" width="49%" alt="Frame from a ProRes 4444 clip: a person in a red jacket in a dark garage">
 </p>
-<p align="center"><sub>The real interface over a drawn test scene.</sub></p>
+<p align="center"><sub>Filmed with UltraCam in ProRes 4444 on the Find X9 Ultra. The interface is shown over frames from those clips, so the values on screen are examples.</sub></p>
 
 The Find X9 Ultra has excellent cameras, and its stock app decides most of what happens to their picture. UltraCam takes the RAW data instead and does the rest itself: colour, noise reduction, stabilization, log curve and encoding. You choose how much of that you want, down to none at all.
 
