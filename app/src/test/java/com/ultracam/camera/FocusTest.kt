@@ -433,14 +433,6 @@ class FocusTest {
         }
     }
 
-    @Test fun `automatic exposure doesn't catch up in one step`() {
-        val auto = AutoExposure().apply { film(0L..1000) { -30.0 } }
-        auto.onReading(-1f, 0f, auto.light, 10.0..40.0, 1000)
-        val before = auto.light
-        assertTrue(auto.advance(false, 1400)) // nobody had time for 0.4 s
-        assertTrue(auto.light - before in 0.1..0.4)
-    }
-
     @Test fun `automatic exposure doesn't wait for light the camera can't collect`() {
         val auto = AutoExposure().apply { film(0L..60_000) { 0.0 } } // 10 is the least here
         assertEquals(10.0, auto.light, 1e-9)

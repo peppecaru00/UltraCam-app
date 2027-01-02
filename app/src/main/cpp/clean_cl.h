@@ -515,13 +515,6 @@ typedef ushort Out;
 #define CHROMA(v) (convert_ushort2_sat_rte(512.0f + 896.0f * (v)) << (ushort)6)
 #endif
 #endif
-#if LAYOUT == 2
-#define ROUNDED convert_uchar2_sat_rte
-#else
-#define ROUNDED convert_ushort2_sat_rte
-#endif
-// Covers only a [share] of what is stored there already.
-#define KEEP(v, p) vstore2(share < 1.0f ? ROUNDED(mix(convert_float2(vload2(0, p)), convert_float2(v), share)) : (v), 0, p)
 typedef struct { float4 x, y, w; } Warp;
 #define GIVEN read_only image2d_t luma, read_only image2d_t chroma, constant float4 *warps __attribute__((max_constant_size(27 * 16))), int bands, float bandsPerLine, int still
 #define PLANES read_only image2d_t luma, read_only image2d_t chroma, Warp warp, int still
@@ -575,7 +568,7 @@ float2 chroma709(float3 c) { const float y = luma709(c); return (float2)((c.z - 
 #if LAYOUT != 3
 // One work item stores two pixels of one line, or of two where these share their colour.
 #define LINES (LAYOUT == 0 || LAYOUT > 3 ? 1 : 2)
-kernel void give(GIVEN, global Out *out, int stride, int chromaStart, int chromaStride, float share TABLE) {
+kernel void give(GIVEN, global Out *out, int stride, int chromaStart, int chromaStride TABLE) {
     const int x = get_global_id(0) * 2, y = get_global_id(1) * LINES;
     const Warp warp = warpAt((float2)(x + 1, y + 0.5f * LINES), warps, bands, bandsPerLine);
     float2 colour = 0;
@@ -588,18 +581,18 @@ kernel void give(GIVEN, global Out *out, int stride, int chromaStart, int chroma
 #else
         const float2 pair = (float2)(brightness(PASS, at), brightness(PASS, at + (float2)(1, 0)));
 #endif
-        KEEP(LUMA(pair), out + (y + line) * stride + x);
+        vstore2(LUMA(pair), 0, out + (y + line) * stride + x);
     }
 #ifdef LOOK
     colour /= LINES;
 #else
     colour = tint(PASS, (float2)(x + 0.5f, y + 0.5f * LINES));
 #endif
-    KEEP(CHROMA(colour), out + chromaStart + y / LINES * chromaStride + x);
+    vstore2(CHROMA(colour), 0, out + chromaStart + y / LINES * chromaStride + x);
 }
 #else
 // For the screen, on its way turned clockwise TURN times by 90 degrees and then, if MIRRORED, as in a mirror.
-kernel void give(GIVEN, global uchar4 *out, int stride, int width, int height, float share TABLE EASED) {
+kernel void give(GIVEN, global uchar4 *out, int stride, int width, int height TABLE EASED) {
     // Line by line of what is stored: sideways it takes the memory more than twice as long.
     const int column = get_global_id(0), row = get_global_id(1);
 #ifdef MIRRORED
@@ -631,22 +624,7 @@ kernel void give(GIVEN, global uchar4 *out, int stride, int width, int height, f
 #else
     const float3 colour = rgb(brightness(PASS, at), tint(PASS, at));
 #endif
-    global uchar4 *place = out + row * stride + column;
-    const float4 value = (float4)(colour, 1.0f) * 255.0f;
-    *place = convert_uchar4_sat_rte(share < 1.0f ? mix(convert_float4(*place), value, share) : value);
+    out[row * stride + column] = convert_uchar4_sat_rte((float4)(colour, 1.0f) * 255.0f);
 }
 #endif
-
-// The same picture much smaller, in the curve's own colours, to compare it with another lens'. Every pixel is the mean of nine places in the [step] it covers.
-kernel void peek(GIVEN, write_only image2d_t out, float2 step) {
-    const int2 at = (int2)(get_global_id(0), get_global_id(1));
-    const float2 corner = convert_float2(at) * step;
-    const Warp warp = warpAt(corner + 0.5f * step, warps, bands, bandsPerLine);
-    float3 sum = 0.0f;
-    for (int k = 0; k < 9; k++) {
-        const float2 p = source(corner + step * (convert_float2((int2)(k % 3, k / 3)) + 0.5f) / 3.0f, warp, still);
-        sum += rgb(read_imagef(luma, between, p).x, read_imagef(chroma, between, (float2)(p.x * 0.5f + 0.25f, p.y)).xy - 0.5f);
-    }
-    write_imagef(out, at, (float4)(sum / 9.0f, 1.0f));
-}
 )";

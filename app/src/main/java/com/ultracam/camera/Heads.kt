@@ -130,9 +130,8 @@ internal fun shrink(whole: FloatArray, side: Int, part: Area, into: FloatArray) 
     }
 }
 
-/** What of a viewfinder, [shape] times as wide as high, shows [head] from close up. Null when there isn't enough around it, and the smaller picture is better, or when it is out of the picture. */
+/** What of a viewfinder, [shape] times as wide as high, shows [head] from close up. Null when there isn't enough around it, and the smaller picture is better. */
 internal fun closeUp(head: Area, shape: Float): Area? {
-    if (head.width <= 0 || head.height <= 0) return null
     val height = max(head.width * shape, head.height) * ROOM
     val width = height / shape
     if (width > 1 || height > 1) return null

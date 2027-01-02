@@ -46,17 +46,8 @@ class ValuesTest {
     }
 
     @Test
-    fun `the zoom has every lens at its number and even clicks between`() {
-        val stops = zoomStops(listOf(69, 14, 230, 23), 460)
-        assertEquals(listOf(14, 23, 69, 230), stops.filter { it.main }.map { it.value.toInt() })
-        assertEquals(listOf("14", "18", "23", "35", "50", "69", "100", "150", "230", "300", "460"), stops.mapNotNull { it.label })
-        assertTrue(stops.zipWithNext().all { (a, b) -> b.value / a.value in 1.05..1.1 })
-        assertEquals(listOf(24.0, 48.0), zoomStops(listOf(24), 48).run { listOf(first().value, last().value) })
-    }
-
-    @Test
     fun `position and value are inverse`() {
-        for (stops in listOf(zoomStops(listOf(14, 23, 69, 230), 460), focusStops(10f), isoStops(50..12800), shutterStops(shutterRange, 25))) {
+        for (stops in listOf(focusStops(10f), isoStops(50..12800), shutterStops(shutterRange, 25))) {
             for (position in listOf(0f, 0.4f, 3f, 7.25f, stops.lastIndex.toFloat())) {
                 assertEquals(position, positionOf(valueAt(position, stops), stops), 0.001f)
             }

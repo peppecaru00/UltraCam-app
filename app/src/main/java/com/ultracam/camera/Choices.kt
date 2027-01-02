@@ -212,16 +212,6 @@ internal fun settingsFrom(text: String?, lenses: List<Lens>, otherwise: Lens): C
     )
 }.getOrNull()
 
-/** Without PRO every lens makes clips in the sizes of the [main] one: a clip can't change its size when the zoom goes to another lens, and their own differ by a few pixels. */
-internal fun LensInfo.withSizesOf(main: LensInfo): LensInfo {
-    if (!develops || !main.develops || sensor == null) return this
-    return copy(shared = modes.mapValues { (codec, own) ->
-        val rates = own.maxBy { it.key.pixels }.value
-        main.modes[codec].orEmpty().filterKeys { it.width <= sensor.width && it.height <= sensor.height }
-            .mapValues { (size, all) -> own[size] ?: all.filter { it in rates } }.filterValues { it.isNotEmpty() }.ifEmpty { own }
-    })
-}
-
 /** What one lens can do. [modes] has the frame rates that work for every codec and size. */
 internal data class LensInfo(
     val modes: Map<Codec, Map<FrameSize, List<Int>>>,
@@ -250,11 +240,9 @@ internal data class LensInfo(
     val sensorModes: (height: Int, fps: Int, developed: Boolean) -> SensorMode? = { _, _, _ -> null },
     /** The sizes the camera has for the viewfinder. */
     val previews: List<FrameSize> = emptyList(),
-    /** Instead of [modes] without PRO, see [withSizesOf]. */
-    val shared: Map<Codec, Map<FrameSize, List<Int>>>? = null,
 ) {
     /** Without PRO only what plays everywhere as it is. */
-    private fun modes(s: CameraSettings) = if (s.pro) modes else (shared ?: modes).filterKeys { !it.isLog && !it.isRaw }.ifEmpty { modes }
+    private fun modes(s: CameraSettings) = if (s.pro) modes else modes.filterKeys { !it.isLog && !it.isRaw }.ifEmpty { modes }
 
     private fun shutterRange(fps: Int) =
         shutterRangeNs.first..min(shutterRangeNs.last, NS_PER_SECOND / fps).coerceAtLeast(shutterRangeNs.first)
@@ -313,20 +301,10 @@ internal data class LensInfo(
     /** How many RAW pixels in each direction become one of the viewfinder's. At 120 fps there is little time for it. */
     fun viewScale(s: CameraSettings) = if (s.fps > 60) 4 else 2
 
-    /** Whether the zoom goes from lens to lens. */
-    fun zooms(s: CameraSettings) = !s.pro && !s.lens.front && sensor != null && seesRaw(s)
-
-    /** How many RAW pixels a clip is wide before it is zoomed. */
-    fun covered(s: CameraSettings): Double {
-        val scale = developedScale(sensor!!, s.size)
-        if (stabilization(s) < Stabilization.LIGHT) return s.size.width * scale.toDouble()
-        return s.size.width * scale * steadyScale(developedSize(sensor, sensorMode(s)?.rows ?: sensor.height, s.size, true, s.fps), s.size, stabilization(s))
-    }
-
-    /** Where the clip is steadied the viewfinder shows as much less as that, but it can't change its size from lens to lens. */
+    /** Where the clip is steadied the viewfinder shows as much less as that. */
     fun previewSize(s: CameraSettings): FrameSize? {
         if (!seesRaw(s)) return previewSizeFor(s.size, previews)
-        val smaller = (if (zooms(s)) 1.0 else stabilization(s).room) * viewScale(s) / (sensor?.let { developedScale(it, s.size) } ?: 1)
+        val smaller = stabilization(s).room * viewScale(s) / (sensor?.let { developedScale(it, s.size) } ?: 1)
         return FrameSize((s.size.width / smaller).toInt() and -8, (s.size.height / smaller).toInt() and -8)
     }
 
@@ -436,8 +414,8 @@ internal data class LensInfo(
     /** For [lift] see the function of that name. [shown] is the curve of the viewfinder's picture. */
     fun caps(s: CameraSettings, lift: Float = isoFactor.toFloat(), shown: Curve? = viewCurve(s)) = LensCaps(
         codecs = modes(s).keys.toList(),
-        sizes = modes(s).getValue(s.codec).keys.toList(),
-        frameRates = modes(s).getValue(s.codec).getValue(s.size),
+        sizes = modes.getValue(s.codec).keys.toList(),
+        frameRates = modes.getValue(s.codec).getValue(s.size),
         isoRange = isos(s),
         bestIsos = bestIsos(s),
         shutterRangeNs = shutterRange(s.fps),

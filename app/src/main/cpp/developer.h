@@ -1,9 +1,5 @@
 #pragma once
-#ifdef __ANDROID__
 #include <android/hardware_buffer.h>
-#else
-struct AHardwareBuffer; // tools/ucraw2mov has none
-#endif
 #include <memory>
 #include <string>
 #include <vector>
@@ -46,7 +42,6 @@ struct Shape {
     int clean;             // how thoroughly noise is taken out with the help of the pictures before: 0 not at all, 1 fast, 2 well
     int strength;          // how strongly then, from 1 to 3
     int ahead;             // how many finished pictures can be stored later
-    bool later;            // finished pictures get their memory with the first ones, which is much of it, and not at once
     bool patient;          // lets everyone else use the chip first; without it they get turns in between
     bool follow() const { return clean || ahead; } // the movement from picture to picture; all have to come in turn then
     std::vector<float> table; // what a look makes of the curve's colours, as lookTable() of Table.kt; empty leaves them
@@ -67,10 +62,6 @@ public:
      * has the next picture before it is done with this one: [raw16] is in use until a [mark] made later is reached.
      */
     virtual const char *develop(AHardwareBuffer *raw16, const void *pixels, size_t bytes, const Look &look) = 0;
-    /** Another [Shape::table] of the same size from the next picture on. Null, or what went wrong. */
-    virtual const char *wear(const std::vector<float> &look) = 0;
-    /** Gets the memory for a clip with [Shape::later] ready, on any thread, so that its first pictures don't have to wait for it. */
-    virtual void reserve() = 0;
     /**
      * Instead of [develop], a picture of a clip that is in the curve already, as decoders give it: 10 bits at the top of 16, brightness and, from the value [colours] on, blue
      * and red in turn, for every line or, when [halved], for two. [stride] is in values. Not with [Shape::follow]. Waits until it is done with [pixels].
@@ -78,14 +69,12 @@ public:
     virtual const char *take(const void *pixels, size_t bytes, int stride, int colours, bool halved) = 0;
     /** What was developed so far has nothing to do with the next picture. */
     virtual void forget() = 0;
+    /** Another [Shape::table] of the same size from the next picture on. Null, or what went wrong. */
+    virtual const char *wear(const std::vector<float> &look) = 0;
     /** For every block of 16 pixels: where it was before, less where it is now (x, y), how much it differs, how much detail it has. Only with [Shape::follow]. */
     virtual const std::vector<cl::Float4> &motion() = 0;
-    /** Stores the one [back] before the newest. [picture] is complete when a [mark] made later is reached. Null, or what went wrong. [warps] is null or has [count] matrices, row by row, from the middle of a stored pixel to its place in the developed picture: one, or one for each edge of equally high bands of that picture. With a [share] below 1 it only covers so much of what is in [picture], which another developer may have stored. */
-    virtual const char *store(int back, AHardwareBuffer *picture, const float *warps, int count, bool plain = false, float share = 1) = 0;
-    /** The same as [store] for [Layout::P210], but into memory: every line's brightness, then every line's colours, outWidth values each. Waits for it. */
-    virtual const char *read(int back, uint16_t *into) = 0;
-    /** What [store] would show, only [width] x [height] and in the curve's colours: four bytes a pixel. */
-    virtual const char *peek(int back, const float *warps, int count, int width, int height, uint8_t *into) = 0;
+    /** Stores the one [back] before the newest. [picture] is complete when a [mark] made later is reached. Null, or what went wrong. [warps] is null or has [count] matrices, row by row, from the middle of a stored pixel to its place in the developed picture: one, or one for each edge of equally high bands of that picture. */
+    virtual const char *store(int back, AHardwareBuffer *picture, const float *warps, int count, bool plain = false) = 0;
     /** For [reached]: all that the chip was given so far. */
     virtual cl::Event mark() = 0;
     /** Waits for a [mark], from any thread and once for each. False if the chip refused something. */

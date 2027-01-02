@@ -100,7 +100,6 @@ import com.ultracam.LensCaps
 import com.ultracam.R
 import com.ultracam.SHADED_AIDS
 import com.ultracam.WhiteBalance
-import com.ultracam.Zoom
 import com.ultracam.look.LOGS
 import com.ultracam.look.Luts
 import com.ultracam.ui.Best
@@ -122,11 +121,11 @@ import com.ultracam.ui.LutShelf
 import com.ultracam.ui.Message
 import com.ultracam.ui.SMOOTH_ISO_CLICK
 import com.ultracam.ui.Space
-import com.ultracam.ui.Tip
-import com.ultracam.ui.chosen
 import com.ultracam.ui.Stop
 import com.ultracam.ui.TINT_STOPS
+import com.ultracam.ui.Tip
 import com.ultracam.ui.Type
+import com.ultracam.ui.chosen
 import com.ultracam.ui.curveName
 import com.ultracam.ui.durationText
 import com.ultracam.ui.focusStops
@@ -146,7 +145,6 @@ import com.ultracam.ui.upright
 import com.ultracam.ui.whiteBalanceIcon
 import com.ultracam.ui.whiteBalanceName
 import com.ultracam.ui.whiteBalances
-import com.ultracam.ui.zoomStops
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -409,28 +407,6 @@ private fun ScalePane(modifier: Modifier, content: @Composable BoxScope.() -> Un
 
 /** The curve then takes all of the height, but as a squircle and not as half a circle. */
 private val WHEEL_CORNER = 20.dp
-
-/** How far the picture is zoomed, from the widest lens to beyond the longest. A finger on it already gets the next lens ready with [onZoom]. */
-@Composable
-internal fun ZoomScale(zoom: Zoom, angle: State<Float>, modifier: Modifier, onZoom: (Float) -> Unit) {
-    val here = rememberUpdatedState(zoom.mm)
-    ScalePane(
-        modifier.pointerInput(onZoom) {
-            awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false)
-                onZoom(here.value)
-            }
-        },
-    ) {
-        val spoken = stringResource(R.string.zoom_value)
-        Scale(
-            stringResource(R.string.zoom), remember(zoom.lenses, zoom.range) { zoomStops(zoom.lenses.map { it.equivalentMm }, zoom.range.endInclusive.roundToInt()) }, zoom.mm.toDouble(), manual = true, snap = false, angle,
-            spoken = { spoken.format(it.roundToInt()) }, onValue = { onZoom(it.toFloat()) }, Modifier.fillMaxSize(), ZOOM_CLICK,
-        )
-    }
-}
-
-private val ZOOM_CLICK = 10.dp
 
 // endregion
 

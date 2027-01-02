@@ -52,7 +52,6 @@ import com.ultracam.RawCompression
 import com.ultracam.Spot
 import com.ultracam.Stabilization
 import com.ultracam.WhiteBalance
-import com.ultracam.Zoom
 import com.ultracam.clips.exportsHeld
 import com.ultracam.look.lookTable
 import com.ultracam.look.rec709Table
@@ -73,10 +72,7 @@ import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 
 private const val TAG = "CameraEngine"
 /** Besides open gate, the sensor's whole picture. */
@@ -99,9 +95,6 @@ private const val LAST_FRAMES_WAIT_MS = 1_000L
 
 private val PASSING = setOf(CameraAccessException.CAMERA_IN_USE, CameraAccessException.MAX_CAMERAS_IN_USE, CameraAccessException.CAMERA_DISABLED)
 private const val STALLED_MS = 3_000L
-
-/** So long after the last touch of the zoom the next lens still runs, to be there at once. Two of them need more power. */
-private const val COMPANY_MS = 4_000L
 
 /** OPPO's setting for how the driver reads the sensor. */
 private val SENSOR_MODE = CaptureRequest.Key("com.oplus.engineercamera.agingtest.mode.select", IntArray::class.java)
@@ -130,26 +123,12 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
     /** What a session is built for; any difference needs a new one. */
     private data class SessionKey(val cameraId: String, val codec: Codec, val size: FrameSize, val fps: Int, val curve: Curve?, val compression: RawCompression, val dualGain: Boolean, val noiseReduction: Int, val shifts: Stabilization?, val burns: Boolean, val attachment: Int)
 
-    /** The lens that may be next. It runs beside the one in charge while somebody zooms, and [Stage] goes over to it. */
-    private class Second(val lens: Lens, val key: SessionKey) {
-        var device: CameraDevice? = null
-        var session: CameraCaptureSession? = null
-        var developer: RawDeveloper? = null
-        /** What its last request was made for. */
-        var sent: Any? = null
-        /** Another one is needed instead. */
-        var leaves = false
-    }
-
     private val context = context.applicationContext
     private val manager = context.getSystemService(CameraManager::class.java)
     private val memory = context.getSharedPreferences("camera", Context.MODE_PRIVATE)
-    private val known = Known({ memory.getString(it, null) }, { key, text -> memory.edit { putString(key, text) } })
     private val thread = HandlerThread("camera").apply { start() }
     private val handler = Handler(thread.looper)
     private val executor = Executor { task -> post { task.run() } }
-    /** Makes and closes the second lens, which takes a third of a second. The exposure goes on with every picture and can't wait for that. */
-    private val aside = Executors.newSingleThreadExecutor()
 
     private val _state = MutableStateFlow(CameraState())
     private val _previewSize = MutableStateFlow<FrameSize?>(null)
@@ -173,21 +152,6 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
     /** The look that [recorder] puts into the clip. */
     private var worn: String? = null
     private var resizing = false
-    /** Whose pictures belong to which session. */
-    private val takers = ConcurrentHashMap<CameraCaptureSession, RawDeveloper>()
-    private var second: Second? = null
-    /** Whether [second] covers all of the picture and has to be put in charge. */
-    private var covered = false
-    /** This phone didn't let two lenses run at once, so the zoom only magnifies until the next session. */
-    private var alone = false
-    @Volatile private var zoomMm = 0f
-    /** Where [zoom] can tell at once where it goes. */
-    @Volatile private var zooming: Pair<ZoomScale, ZoomPath>? = null
-    private var zoomedAtMs = 0L
-    /** Whether the zoom went to longer lenses lately, and the furthest it got on that way. */
-    private var longer = true
-    private var furthestMm = 0f
-    private var scale: Pair<Any, ZoomScale?>? = null
 
     private var recording = false
     private var stopping = false
@@ -202,7 +166,6 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
 
     private val focus = Focus()
     private val meter = LightMeter(handler)
-    private val colours = ColourSensor(this.context, handler)
     private val headFinder = HeadFinder(this.context) { post { findHeads(it) } }
     private var findsHeads = false
     private val auto = AutoExposure()
@@ -298,25 +261,6 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
         syncSoon()
     }
 
-    override fun zoom(mm: Float) {
-        // At once: the camera's thread is busy for a moment when another lens starts, and the picture must not stand still for that.
-        zooming?.let { (scale, path) ->
-            zoomMm = mm.coerceIn(scale.range)
-            path.goal = scale.at(zoomMm)
-        }
-        post(::zoomed)
-    }
-
-    private fun zoomed() {
-        if (zooming == null) return
-        zoomedAtMs = SystemClock.elapsedRealtime()
-        // A finger that trembles isn't on its way back.
-        if (if (longer) zoomMm < furthestMm * 0.94f else zoomMm > furthestMm * 1.06f) longer = !longer
-        furthestMm = if (longer) max(furthestMm, zoomMm) else min(furthestMm, zoomMm)
-        _state.update { it.copy(zoom = it.zoom?.copy(mm = zoomMm)) }
-        keepCompany()
-    }
-
     override fun focusAt(spot: Spot?, lock: Boolean) = post {
         val view = viewfinder
         if (session == null || stopping || view == null || spot == null && !focus.touched) return@post
@@ -340,8 +284,6 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
         val sensorOrientation = camera(s).characteristics[CameraCharacteristics.SENSOR_ORIENTATION] ?: 90
         // No label in the file can say LogC3, so its name does. The player looks for it too.
         val name = "UC_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + if (camera(s).info.label(s) == Curve.LOGC3) "_LogC3" else ""
-        val developers = listOfNotNull((recorder as? EncodedRecorder)?.developer, second?.developer)
-        aside.execute { developers.forEach(RawDeveloper::reserve) }
         try {
             val microphone = microphone(if (s.pro) s.microphones else Microphones.STEREO, deviceRotation, s.lens.front)
             recorder!!.start(name, clipRotation(sensorOrientation, deviceRotation, s.lens.front), microphone)
@@ -356,7 +298,7 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
         lastFrames = 0
         lastFrameAtMs = SystemClock.elapsedRealtime()
         _state.update {
-            it.copy(phase = Phase.RECORDING, recordingSinceMs = lastFrameAtMs, stats = recorder!!.stats.value, message = null, zoom = zoomOf(s))
+            it.copy(phase = Phase.RECORDING, recordingSinceMs = lastFrameAtMs, stats = recorder!!.stats.value, message = null)
         }
         sendRequest()
     }
@@ -406,7 +348,7 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
         if (closing || surface == null) {
             closeCamera()
             _state.update { it.copy(phase = Phase.STARTING, message = if (it.phase == Phase.FAILED) null else it.message) }
-            if (closing) quit() else if (cameras.isEmpty()) findCameras()
+            if (closing) thread.quitSafely() else if (cameras.isEmpty()) findCameras()
             return
         }
         if (_state.value.phase == Phase.FAILED) _state.update { it.copy(phase = Phase.STARTING, message = null) }
@@ -443,7 +385,6 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
     // region Finding lenses
 
     private fun findCameras() {
-        NativeDeveloper.keepIn(context.codeCacheDir.path)
         val listed = manager.cameraIdList.toList()
         val physical = listed.flatMap { characteristicsOf(it)?.physicalCameraIds.orEmpty() }
         // Some phones leave a lens out of both lists although it opens fine.
@@ -452,8 +393,6 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
             .mapNotNull { id -> describeCamera(id, id in listed)?.let { id to it } }.toMap()
         val lenses = pickLenses(cameras.values.map { it.candidate })
         val lens = closestLens(lenses, 24, front = false) ?: throw IOException("No usable camera was found on this phone.")
-        val main = cameras.getValue(lens.cameraId).info
-        cameras = cameras.mapValues { (_, camera) -> if (camera.candidate.lens.front) camera else camera.copy(info = camera.info.withSizesOf(main)) }
         _state.update { it.copy(lenses = lenses) }
         choose(settingsFrom(memory.getString("settings", null), lenses, lens) ?: CameraSettings(lens, Codec.HEVC8, ENCODED_SIZES[0], 30, pro = false))
     }
@@ -598,15 +537,13 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
             iso.jump(s.iso ?: 0)
             focus.touch(null, lock = false, nowMs = 0)
         }
-        if (s.pro || s.lens != _state.value.settings?.lens) {
-            zoomMm = s.lens.equivalentMm.toFloat()
-            furthestMm = zoomMm
-        }
         memory.edit { putString("settings", s.toText()) }
-        _state.update { it.copy(settings = s, caps = camera.info.caps(s, shownLift(s, room), shownCurve), secondsLeft = secondsLeft(s), zoom = zoomOf(s)) }
+        _state.update { it.copy(settings = s, caps = camera.info.caps(s, shownLift(s, room), shownCurve), secondsLeft = secondsLeft(s)) }
 
         val size = camera.info.previewSize(s)
-        viewfinder = viewfinder(s, stage()?.part ?: 1f)
+        val sensor = camera.characteristics[CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE]
+        viewfinder = if (size == null || sensor == null) null
+        else Viewfinder(sensor.width(), sensor.height(), size, camera.characteristics[CameraCharacteristics.SENSOR_ORIENTATION] ?: 90, s.lens.front)
         focus.area = viewfinder?.takeIf { focusesItself(s) }?.run {
             when (camera.info.area(s)) {
                 FocusArea.AUTO -> null
@@ -625,212 +562,6 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
         }
     }
 
-    /** Null when there is nothing to show. [part] is as in [Viewfinder]. */
-    private fun viewfinder(s: CameraSettings, part: Float): Viewfinder? {
-        val c = camera(s).characteristics
-        val size = camera(s).info.previewSize(s) ?: return null
-        val sensor = c[CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE] ?: return null
-        return Viewfinder(sensor.width(), sensor.height(), size, c[CameraCharacteristics.SENSOR_ORIENTATION] ?: 90, s.lens.front, part)
-    }
-
-    // region Zoom
-
-    private fun stage() = (recorder as? EncodedRecorder)?.developer?.stage?.takeIf { it.path != null }
-
-    /** What the zoom goes through with these settings, null when there is none: with PRO every lens has its own key. */
-    private fun zoomScale(s: CameraSettings): ZoomScale? {
-        // shortcut: a clip stays with one lens above 60 fps, because the graphics chip has no time for two; try it when a faster phone comes.
-        val stays = recording && s.fps > 60
-        val key = listOf(s, stays, _state.value.lenses)
-        scale?.takeIf { it.first == key }?.let { return it.second }
-        fun turn(lens: Lens) = cameras.getValue(lens.cameraId).characteristics[CameraCharacteristics.SENSOR_ORIENTATION]
-        val all = _state.value.lenses.map { s.copy(lens = it) }.filter { on ->
-            // Only a lens that makes the very same clip can go on with it.
-            on.lens == s.lens || !stays && camera(on).info.zooms(on) && turn(on.lens) == turn(s.lens) && camera(on).info.settle(on).run { codec == s.codec && size == s.size && fps == s.fps }
-        }
-        return (if (!camera(s).info.zooms(s)) null else ZoomScale(all.map { on -> ZoomLens(on.lens, log2(focalPixels(camera(on).characteristics) / camera(on).info.covered(on))) })).also { scale = key to it }
-    }
-
-    private fun zoomOf(s: CameraSettings) = zoomScale(s)?.let { scale -> Zoom(zoomMm.coerceIn(scale.range), scale.range, scale.lenses.map { it.lens }) }
-
-    /** Whether [lens] can make sharp what the one in charge is focused on. */
-    private fun reaches(lens: Lens): Boolean {
-        val nearest = cameras.getValue(lens.cameraId).info.nearestFocus
-        return nearest == 0f || (lastResult?.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: 0f) <= nearest * 1.1f
-    }
-
-    /** Tells the stage where the zoom goes, starts the lens it will need next and lets go of one that it won't. For every picture. */
-    private fun keepCompany() {
-        val s = _state.value.settings ?: return
-        val stage = stage() ?: return
-        val scale = zoomScale(s) ?: return
-        if (session == null || stopping || outdated(s)) return
-        if (covered) return takeOver(s, stage)
-        val path = stage.path!!
-        zooming = scale to path
-        val at = scale.at(zoomMm.coerceIn(scale.range))
-        path.goal = at
-        val wanted = scale.lensFor(at, s.lens, ::reaches)
-        if (alone && wanted != s.lens && !recording) {
-            // Then it has to go the hard way, with a new session.
-            val mm = zoomMm
-            choose(s.copy(lens = wanted))
-            zoomMm = mm
-            _state.update { it.copy(zoom = it.zoom?.copy(mm = mm)) }
-            return syncSoon()
-        }
-        val ready = wanted != s.lens && second?.lens == wanted
-        stage.handler.post { path.leaves = ready }
-        val zooms = SystemClock.elapsedRealtime() - zoomedAtMs < COMPANY_MS
-        val next = if (wanted != s.lens) wanted else if (zooms) scale.beside(s.lens, longer) else null
-        val now = second
-        if (now != null && now.lens != next) {
-            // A picture later, because the stage may be about to show it.
-            if (now.leaves && !path.covers) closeSecond()
-            now.leaves = true
-        } else if (now != null) now.leaves = false
-        else if (next != null && !alone) openSecond(s.copy(lens = next), stage)
-        sendSecond(stage)
-    }
-
-    @SuppressLint("MissingPermission") // The first one couldn't have been opened without it.
-    private fun openSecond(s: CameraSettings, stage: Stage) {
-        val next = Second(s.lens, wantedKey(s))
-        second = next
-        fun drop(why: Any) {
-            Log.w(TAG, "camera ${s.lens.cameraId} beside another: $why")
-            if (second !== next) return
-            closeSecond()
-            alone = true
-        }
-        /** For the camera and for what develops its pictures, whichever comes last. */
-        fun ready() = try {
-            if (next.device != null && next.developer != null) startSecond(next, s, stage) { drop("no session") } else Unit
-        } catch (e: Exception) {
-            drop(e)
-        }
-        val make = developer(s, stage.view!!.surface, null, null, stage)
-        val films = recording
-        aside.execute {
-            try {
-                manager.openCamera(s.lens.cameraId, executor, object : CameraDevice.StateCallback() {
-                    override fun onOpened(camera: CameraDevice) {
-                        if (second !== next) return aside.execute(camera::close)
-                        next.device = camera
-                        ready()
-                    }
-
-                    override fun onDisconnected(camera: CameraDevice) = lost(camera, "Another app took the camera.") { drop("disconnected") }
-                    override fun onError(camera: CameraDevice, error: Int) = lost(camera, "The camera stopped working.") { drop("error $error") }
-                })
-                val made = make().also { if (films) it.reserve() }
-                post {
-                    if (second !== next) return@post aside.execute(made::close)
-                    next.developer = made
-                    ready()
-                }
-            } catch (e: Throwable) { // also when there is no memory for a second one
-                post { drop(e) }
-            }
-        }
-    }
-
-    /** What it means depends on which of the two lenses it is by now. */
-    private fun lost(camera: CameraDevice, message: String, drop: () -> Unit) {
-        camera.close()
-        if (camera === device) fail(message) else if (camera === second?.device) {
-            closeSecond()
-            alone = true
-        } else drop()
-    }
-
-    private fun startSecond(next: Second, s: CameraSettings, stage: Stage, onFailed: () -> Unit) {
-        val made = next.developer!!
-        fun aperture(lens: Lens) = cameras.getValue(lens.cameraId).characteristics[CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES]?.firstOrNull() ?: 1.6f
-        stage.joins(made, 2.0 * log2(aperture(s.lens) / aperture(_state.value.settings!!.lens)))
-        val output = OutputConfiguration(made.surface).apply { timestampBase = OutputConfiguration.TIMESTAMP_BASE_SENSOR }
-        val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, listOf(output), executor, object : CameraCaptureSession.StateCallback() {
-            override fun onConfigured(ready: CameraCaptureSession) {
-                if (second !== next) return
-                next.session = ready
-                takers[ready] = made
-                sendSecond(stage)
-            }
-
-            override fun onConfigureFailed(failed: CameraCaptureSession) = onFailed()
-        })
-        config.sessionParameters = request(record = false, on = next)
-        next.device!!.createCaptureSession(config)
-    }
-
-    /** Keeps the second lens' light and focus like those of the first one. */
-    private fun sendSecond(stage: Stage) {
-        val next = second ?: return
-        val session = next.session ?: return
-        val record = recording && !stopping
-        val wanted = listOf(((auto.light + stage.offset) * 40).roundToInt(), record, sentFocus, _state.value.settings, (log2(stage.part) * 8).roundToInt())
-        if (next.sent == wanted) return
-        next.sent = wanted
-        try {
-            session.setSingleRepeatingRequest(request(record, on = next), Runnable::run, captures)
-        } catch (e: Exception) {
-            Log.w(TAG, "second lens", e)
-            closeSecond()
-            alone = true
-        }
-    }
-
-    /** The second lens covers all of the picture, so from now on it is the one that everything is about. Nothing of that can be seen. */
-    private fun takeOver(s: CameraSettings, stage: Stage) {
-        covered = false
-        val next = second?.takeIf { it.session != null && stage.path!!.covers } ?: return
-        val recorder = recorder as EncodedRecorder
-        val more = stage.offset
-        val now = SystemClock.elapsedRealtime()
-        val touched = _state.value.target?.takeIf { focus.touched }
-        stage.changes()
-        second = Second(s.lens, configured!!).also {
-            it.device = device
-            it.session = session
-            it.developer = recorder.developer
-        }
-        device = next.device
-        session = next.session
-        configured = next.key
-        recorder.developer = next.developer
-        // Only what it takes from now on counts, and the numbers of its requests may be the same as the other camera's.
-        recordingSequences.clear()
-        auto.shift(more)
-        brightest.shift(more)
-        lights.clear()
-        full = 0f
-        lastResult = null
-        val chosen = s.copy(lens = next.lens)
-        memory.edit { putString("settings", chosen.toText()) }
-        _state.update { it.copy(settings = chosen, caps = camera(chosen).info.caps(chosen, shownLift(chosen, room), shownCurve)) }
-        focus.touch(null, lock = false, nowMs = 0)
-        focus.restart(now)
-        viewfinder = viewfinder(chosen, 1f)
-        if (touched != null) viewfinder?.let { focus.touch(it.toSensor(touched.at), touched.locked, now, it.around(Point(0f, 0f), FINGER).width / 2) }
-        sendRequest()
-    }
-
-    private fun closeSecond() {
-        covered = false
-        val last = second ?: return
-        second = null
-        last.session?.let(takers::remove)
-        // The stage must not go over to it any more.
-        last.developer?.let { it.stage.leaves(it, waits = false) }
-        aside.execute {
-            runCatching { last.session?.close() }
-            runCatching { last.device?.close() }
-            runCatching { last.developer?.close() }
-        }
-    }
-
-    // endregion
-
     // region Camera and session
 
     @SuppressLint("MissingPermission") // Without it openCamera throws, handled below.
@@ -841,19 +572,23 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
                 override fun onOpened(camera: CameraDevice) {
                     opening = false
                     device = camera
-                    colours.start()
                     sync()
                 }
 
-                override fun onDisconnected(camera: CameraDevice) = "Another app took the camera.".let { lost(camera, it) { if (opening) fail(it) } }
+                override fun onDisconnected(camera: CameraDevice) {
+                    camera.close()
+                    fail("Another app took the camera.")
+                }
 
                 override fun onError(camera: CameraDevice, error: Int) {
-                    val message = when (error) {
-                        ERROR_CAMERA_IN_USE, ERROR_MAX_CAMERAS_IN_USE -> "Another app is using the camera."
-                        ERROR_CAMERA_DISABLED -> "The camera is turned off in the phone's settings."
-                        else -> "The camera stopped working."
-                    }
-                    lost(camera, message) { if (opening) fail(message) }
+                    camera.close()
+                    fail(
+                        when (error) {
+                            ERROR_CAMERA_IN_USE, ERROR_MAX_CAMERAS_IN_USE -> "Another app is using the camera."
+                            ERROR_CAMERA_DISABLED -> "The camera is turned off in the phone's settings."
+                            else -> "The camera stopped working."
+                        }
+                    )
                 }
             })
         } catch (e: IllegalArgumentException) {
@@ -875,10 +610,8 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
 
     private fun startSession(key: SessionKey, s: CameraSettings, surface: Surface) {
         closeSession()
-        alone = false
         val clip = newRecorder(s, surface).also { recorder = it }
         worn = camera(s).info.burnt(s)
-        stage()?.onCovered = { post { covered = true; keepCompany() } }
         val info = camera(s).info
         val outputs = listOfNotNull(OutputConfiguration(surface).takeUnless { info.seesRaw(s) }, OutputConfiguration(clip.surface))
         val fromRaw = info.usesRaw(s)
@@ -891,7 +624,6 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
                 configuring = false
                 configured = key
                 session = ready
-                (clip as? EncodedRecorder)?.developer?.let { takers[ready] = it }
                 focus.restart(SystemClock.elapsedRealtime())
                 handler.removeCallbacks(tick)
                 handler.post(tick)
@@ -914,11 +646,21 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
 
     private fun newRecorder(s: CameraSettings, surface: Surface): ClipRecorder = try {
         val c = camera(s).characteristics
+        val onHighlights = { seen: Highlights, result: TotalCaptureResult? -> handler.post { onHighlights(seen, result) }; Unit }
         val info = camera(s).info
         val label = info.label(s)
-        if (s.codec.isRaw) RawRecorder(context, c, s.size, s.fps, sensorMode(s), noise(s), s.codec, info.compression(s), encoders[Codec.APV]) { seen -> handler.post { onHighlights(seen, null) } }
+        val noise = { gain: Double -> sensorNoise(Build.MODEL, s.lens.cameraId, sensorMode(s)?.twoGains == true, gain) }
+        if (s.codec.isRaw) RawRecorder(context, c, s.size, s.fps, sensorMode(s), noise, s.codec, info.compression(s), encoders[Codec.APV]) { onHighlights(it, null) }
         else {
-            val newDeveloper = info.developed(s)?.let { { encoder: Surface?, packer: Packer? -> developer(s, surface, encoder, packer)() } }
+            val newDeveloper = info.developed(s)?.let { curve ->
+                { encoder: Surface?, packer: Packer? ->
+                    val gyro = info.stabilization(s).takeIf { it >= Stabilization.LIGHT }?.let {
+                        Gyro(context, pictureAxes(c[CameraCharacteristics.SENSOR_ORIENTATION] ?: 90, s.lens.front), it, moves = info.movesLens && !info.holdsLens(s), looks = info.movesLens && !info.holdsLens(s) || !info.feelsTurns)
+                    }
+                    val view = info.previewSize(s)?.takeIf { info.seesRaw(s) }?.let { RawView(surface, it, (c[CameraCharacteristics.SENSOR_ORIENTATION] ?: 90) / 90, s.lens.front, info.viewScale(s)) }
+                    RawDeveloper(c, s.size, s.fps, sensorMode(s), unevenRows(Build.MODEL, s.lens.cameraId, s.fps), noise, info.noiseReduction(s), curve, label, look(s), s.codec.layout, encoder, packer, gyro, view, onHighlights)
+                }
+            }
             if (s.codec.prores != null) ProresRecorder(context, s.codec, s.size, s.fps, label) { newDeveloper!!(null, it) }
             else EncodedRecorder(context, s.codec, s.size, s.fps, label, newDeveloper?.let { new -> { encoder -> new(encoder, null) } })
         }
@@ -943,53 +685,21 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
 
     private val developer get() = (recorder as? EncodedRecorder)?.developer ?: (recorder as? ProresRecorder)?.developer
 
-    private fun noise(s: CameraSettings) = { gain: Double -> sensorNoise(Build.MODEL, s.lens.cameraId, sensorMode(s)?.twoGains == true, gain) }
-
-    /** What makes the clip and the viewfinder from this lens' RAW pictures, on its own or on the stage of another one's. It takes long, so it can be made on any thread. */
-    private fun developer(s: CameraSettings, surface: Surface, encoder: Surface?, packer: Packer?, beside: Stage? = null): () -> RawDeveloper {
-        val c = camera(s).characteristics
-        val info = camera(s).info
-        val mode = sensorMode(s)
-        val noise = noise(s)
-        val view = info.previewSize(s)?.takeIf { info.seesRaw(s) }?.let { RawView(surface, it, (c[CameraCharacteristics.SENSOR_ORIENTATION] ?: 90) / 90, s.lens.front, info.viewScale(s)) }
-        val zoomed = zoomScale(s)?.let { scale ->
-            // While one lens gives way to another the clip needs both their pictures of the same moment.
-            val waits = scale.lenses.any { it.lens.cameraId.let(cameras::getValue).info.stabilization(s.copy(lens = it.lens)) >= Stabilization.LIGHT }
-            Zoomed(s.lens, info.covered(s), if (waits) picturesAhead(s.fps) else 0, beside?.path ?: ZoomPath(scale.at(zoomMm.coerceIn(scale.range)), s.fps), scale.lenses.getOrNull(scale.lenses.indexOfFirst { it.lens == s.lens } + 1), known)
-        }
-        return {
-            val gyro = info.stabilization(s).takeIf { it >= Stabilization.LIGHT }?.let {
-                Gyro(context, pictureAxes(c[CameraCharacteristics.SENSOR_ORIENTATION] ?: 90, s.lens.front), it, moves = info.movesLens && !info.holdsLens(s), looks = info.movesLens && !info.holdsLens(s) || !info.feelsTurns)
-            }
-            RawDeveloper(
-                c, s.size, s.fps, mode, unevenRows(Build.MODEL, s.lens.cameraId, s.fps), noise, info.noiseReduction(s), info.developed(s)!!, info.label(s), look(s), s.codec.layout, encoder, packer, gyro, view,
-                { seen, result -> handler.post { onHighlights(seen, result) } }, colours.takeIf { it.exists && !s.lens.front }, zoomed, beside,
-            )
-        }
-    }
-
     private fun closeSession() {
-        closeSecond()
-        // The same camera may be opened again at once.
-        runCatching { aside.submit {}.get(3, TimeUnit.SECONDS) }
-        zooming = null
         configured = null
         lastResult = null
         whiteBalanceSettled = false
         lights.clear()
         full = 0f
-        session?.let(takers::remove)
         runCatching { session?.close() }
         session = null
         runCatching { recorder?.close() }
         recorder = null
-        NativeDeveloper.tidy()
         exportsHeld = false
     }
 
     private fun closeCamera() {
         closeSession()
-        colours.stop()
         runCatching { device?.close() }
         device = null
     }
@@ -1000,12 +710,7 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
         finishClip()
         closeCamera()
         _state.update { it.copy(phase = Phase.FAILED, message = message, live = null, faces = emptyList(), target = null) }
-        if (closing) quit()
-    }
-
-    private fun quit() {
-        thread.quitSafely()
-        aside.shutdown()
+        if (closing) thread.quitSafely()
     }
 
     private fun describe(e: Exception) = when (e) {
@@ -1045,9 +750,9 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
      */
     private val captures = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(from: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-            val taker = takers[from]
-            if (taker != null) taker.onCaptureResult(result) else if (from === session) recorder?.onCaptureResult(result)
-            if (from === session) post { completed(from, result) }
+            if (from !== session) return
+            recorder?.onCaptureResult(result)
+            post { completed(from, result) }
         }
 
         private fun completed(from: CameraCaptureSession, result: TotalCaptureResult) {
@@ -1065,16 +770,14 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
                 if (_state.value.settings?.whiteBalance == WhiteBalance.LOCKED) syncSoon()
             }
             if (!stopping) {
-                stage()?.let { stage -> _state.value.settings?.let { viewfinder = viewfinder(it, stage.part) } }
                 expose(result)
                 aim(result)
-                keepCompany()
             }
         }
 
-        override fun onCaptureSequenceCompleted(from: CameraCaptureSession, sequenceId: Int, frameNumber: Long) = post { if (from === session) ended(sequenceId) }
+        override fun onCaptureSequenceCompleted(from: CameraCaptureSession, sequenceId: Int, frameNumber: Long) = post { ended(sequenceId) }
 
-        override fun onCaptureSequenceAborted(from: CameraCaptureSession, sequenceId: Int) = post { if (from === session) ended(sequenceId) }
+        override fun onCaptureSequenceAborted(from: CameraCaptureSession, sequenceId: Int) = post { ended(sequenceId) }
 
         private fun ended(sequenceId: Int) {
             recordingSequences -= sequenceId
@@ -1211,7 +914,7 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
         val upright = _previewSize.value?.run { FrameSize(height, width) }
         if (finds(s) && s.focus == null && !focus.locked && upright != null) {
             headFinder.look(preview!!, upright, followed?.let(view::toScreen)?.let { (a, b) -> Area(a.x, a.y, b.x, b.y) }) { heads, close, takenMs ->
-                post { if (!outdated(s)) focus.onHeads(heads.map(view::toSensor), takenMs, followed.takeIf { close }) }
+                post { if (view === viewfinder && !outdated(s)) focus.onHeads(heads.map(view::toSensor), takenMs, followed.takeIf { close }) }
             }
         }
         // Without looking for faces there are none, which also lets go of the one that was followed.
@@ -1239,22 +942,19 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
     private fun focusesItself(s: CameraSettings) = s.focus == null &&
         camera(s).characteristics[CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES]?.contains(CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO) == true
 
-    /** For the lens in charge, or [on] the second one. */
-    private fun request(record: Boolean, focusTrigger: Int = CameraMetadata.CONTROL_AF_TRIGGER_IDLE, probe: Boolean = false, on: Second? = null): CaptureRequest {
-        val s = _state.value.settings!!.let { if (on == null) it else it.copy(lens = on.lens) }
+    private fun request(record: Boolean, focusTrigger: Int = CameraMetadata.CONTROL_AF_TRIGGER_IDLE, probe: Boolean = false): CaptureRequest {
+        val s = _state.value.settings!!
         val camera = camera(s)
         val c = camera.characteristics
-        return (if (on == null) device else on.device)!!.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+        return device!!.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
             val fromRaw = camera.info.seesRaw(s)
             if (!fromRaw) addTarget(preview!!)
-            if (on != null) addTarget(on.developer!!.surface) else if (record || probe || fromRaw) addTarget(recorder!!.surface)
+            if (record || probe || fromRaw) addTarget(recorder!!.surface)
 
             // The sensor goes by this and not by the frame duration, also at the rates that the camera doesn't list, see listedRate.
             set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(s.fps, s.fps))
-            // The same place is as bright for both.
-            val bright = brightest.at(auto.light)
-            val exposure = if (on == null) exposure(s) else camera.info.exposure(s, auto.light + (stage()?.offset ?: 0.0), flickerHz, null, calm, shutterNs, bright)
-            val sensorIso = if (on == null) sensorIso(s, exposure) else sensorIso(s, exposure, bright)
+            val exposure = exposure(s)
+            val sensorIso = sensorIso(s, exposure)
             val asked = Asked(focus.number, exposure, exposure.iso / sensorIso.toFloat(), camera.info.viewCurve(s), expectedLift(s, sensorIso), probe || !record, fromRaw, raised = sensorIso > sensorIso(s, exposure, Double.POSITIVE_INFINITY))
             setTag(asked)
             set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
@@ -1263,21 +963,18 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
             set(CaptureRequest.SENSOR_FRAME_DURATION, NS_PER_SECOND / s.fps)
 
             val view = viewfinder
-            if (on == null) {
-                sentFocus = view?.let(focus::focusArea)
-                sentAtMs = SystemClock.elapsedRealtime()
-            }
+            sentFocus = view?.let(focus::focusArea)
+            sentAtMs = SystemClock.elapsedRealtime()
             if (focusesItself(s)) {
                 set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                 set(CaptureRequest.CONTROL_AF_TRIGGER, focusTrigger)
-                val area = if (on == null) sentFocus else sentFocus?.let { view?.toScreen(it) }?.let { (a, b) -> viewfinder(s, partOf(on))?.toSensor(Area(a.x, a.y, b.x, b.y)) }
-                measureIn(CaptureRequest.CONTROL_AF_REGIONS, area, c[CameraCharacteristics.CONTROL_MAX_REGIONS_AF])
+                measureIn(CaptureRequest.CONTROL_AF_REGIONS, sentFocus, c[CameraCharacteristics.CONTROL_MAX_REGIONS_AF])
             } else {
                 set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
                 if (s.focus != null) set(CaptureRequest.LENS_FOCUS_DISTANCE, s.focus)
             }
 
-            if (on == null && finds(s) && camera.faceMode != null) set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, camera.faceMode)
+            if (finds(s) && camera.faceMode != null) set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, camera.faceMode)
             set(CaptureRequest.FLASH_MODE, if (s.torch) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF)
 
             val whiteBalance = when (s.whiteBalance) {
@@ -1346,14 +1043,6 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
         }.build()
     }
 
-    /** How much of what the second lens has is shown, see [Viewfinder]. */
-    private fun partOf(on: Second): Float {
-        val s = _state.value.settings!!
-        val lenses = zoomScale(s)?.lenses ?: return 1f
-        fun own(lens: Lens) = lenses.find { it.lens == lens }?.own ?: 0.0
-        return ((stage()?.part ?: 1f) * 2.0.pow(own(on.lens) - own(s.lens)).toFloat()).coerceAtMost(1f)
-    }
-
     private fun CaptureRequest.Builder.measureIn(key: CaptureRequest.Key<Array<MeteringRectangle>>, area: Area?, most: Int?) {
         if (area == null || most == null || most < 1) return
         val left = area.left.toInt().coerceAtLeast(0)
@@ -1395,7 +1084,6 @@ class CameraEngine(context: Context) : CameraController, AutoCloseable {
                 lastClip = saved.getOrNull() ?: it.lastClip,
                 stats = recorder!!.stats.value,
                 message = if (problem == null) stopMessage else (problem as? IOException)?.message ?: "The clip couldn't be saved.",
-                zoom = it.settings?.let(::zoomOf),
             )
         }
     }
