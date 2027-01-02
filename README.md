@@ -164,7 +164,7 @@ The interface is inspired by Apple's Liquid Glass and built from scratch for And
 
 ## Install it
 
-Download the APK from the [latest release](https://github.com/peppecaru00/UltraCam-app/releases/latest) on your phone, open it, and allow your browser or file manager to install apps when Android asks.
+Download the APK from the [latest release](https://github.com/peppecaru00/UltraCam-app/releases/latest) on your phone, open it, and allow your browser or file manager to install apps when Android asks. What changed in each version is in the [changelog](CHANGELOG.md).
 
 ## Build it
 
