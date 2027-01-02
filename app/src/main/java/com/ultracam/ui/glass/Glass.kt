@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
@@ -28,10 +29,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsContext
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -46,6 +48,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalGraphicsContext
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -58,6 +61,7 @@ import com.ultracam.ui.squircle
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -77,7 +81,16 @@ private const val SMALLER = 4f
  * and between that and 1 all that makes it glass grows together. One that something else moves is [where] that says.
  */
 @Stable
-class Pane(val corner: Dp, val touched: () -> Float = { 0f }, val there: () -> Float = { 1f }, val lifted: () -> Float = { 1f }, private val where: (() -> Rect?)? = null) {
+class Pane(
+    val corner: Dp, val touched: () -> Float = { 0f }, val there: () -> Float = { 1f }, val lifted: () -> Float = { 1f }, private val where: (() -> Rect?)? = null,
+    /** Another shape that this one flows together with, such as the key a menu pours out of. */
+    internal val joined: () -> Rect? = { null },
+    /** The corner in pixels, for one that changes its shape. */
+    internal val round: (() -> Float)? = null,
+) {
+    /** Draws it again as it was last drawn, in the window, for a drop that lies on it. */
+    internal var again: (DrawScope.() -> Unit)? = null
+
     internal var at by mutableStateOf<Animatable<Rect, AnimationVector4D>?>(null)
 
     /** How far what is written on it has moved since [at] was set. */
@@ -104,19 +117,39 @@ class Pane(val corner: Dp, val touched: () -> Float = { 0f }, val there: () -> F
     }
 }
 
-/** A key that something opens out of. What does has the key's glass for as long as it is there, see [Sheets]. */
+/** A key that something opens out of. Its glass then melts into what does, see [Sheets]. */
 @Stable
 class Door {
     internal var pane by mutableStateOf<Pane?>(null)
 
     /** Stays when the key goes. */
     internal var place by mutableStateOf(Rect.Zero)
-    internal var given by mutableStateOf(false)
+
+    /** What takes its glass. */
+    internal var pour by mutableStateOf<Pour?>(null)
+}
+
+/** For what is written on the key that is [door]: it goes along with the glass of that, into what opens and out of it again. */
+internal fun Modifier.face(door: Door?) = if (door == null) this else graphicsLayer {
+    val pour = door.pour?.takeIf { it.there.value > 0 } ?: return@graphicsLayer
+    val rest = pour.rest()
+    // What only grows out of it takes its glass at once, and the writing gives way to what comes.
+    if (rest == null) return@graphicsLayer run { alpha = (1 - 4 * pour.there.value).coerceIn(0f, 1f) }
+    val part = rest.maxDimension / door.place.maxDimension
+    alpha = ((part - 0.4f) / 0.4f).coerceIn(0f, 1f)
+    scaleX = 0.7f + 0.3f * part
+    scaleY = scaleX
+    // Where the key was when that opened, which also glides along with it.
+    val home = pour.from()
+    if (home != null) {
+        translationX = rest.center.x - home.center.x
+        translationY = rest.center.y - home.center.y
+    }
 }
 
 /**
  * All the glass of a screen and the picture behind it. Everything is drawn in one place, [GlassLayer], so that the chip works only where
- * there is glass. Pieces never flow into each other: each key keeps its shape next to another one.
+ * there is glass. Only what opens flows together with its key: keys keep their shapes next to each other.
  */
 @Stable
 class Glass(internal val behind: GraphicsLayer) {
@@ -161,20 +194,39 @@ fun Modifier.lights(glass: Glass) = pointerInput(glass) {
     awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.pressed }?.let { glass.finger = it.position } }
 }
 
-/** A piece of glass behind this, as large as this. When this grows, the glass flows after it. One that rests [flat] is glass only while it is touched. */
+/** Keeps the piece that [Modifier.glass] made. */
+internal class Held { var pane: Pane? = null }
+
+/**
+ * A piece of glass behind this, as large as this. When this grows, the glass flows after it. A [panel] to read and choose on goes along at once,
+ * because it already glides to its new size by itself. One that rests [flat] is glass only while it is touched. In something that is [Grown] it pours out of the
+ * key of that.
+ */
 @Composable
-fun Modifier.glass(corner: Dp = 100.dp, touched: State<Float>? = null, flat: Boolean = false, door: Door? = null): Modifier {
+internal fun Modifier.glass(corner: Dp = 100.dp, touched: State<Float>? = null, flat: Boolean = false, door: Door? = null, panel: Boolean = false, held: Held? = null): Modifier {
     val there = LocalThere.current
     val scope = rememberCoroutineScope()
-    val pane = remember(corner, touched, there, flat, door) {
-        Pane(corner, { touched?.value ?: 0f }, { if (door?.given == true) 0f else there.value }, { if (flat) touched?.value ?: 0f else 1f }).also { door?.pane = it }
+    val at = remember { mutableStateOf<Rect?>(null) }
+    val pour = LocalPour.current
+    if (pour != null) {
+        GlassPane(remember(pour) { pour.pane() })
+        return onGloballyPositioned {
+            at.value = it.place()
+            pour.put(it.place(), scope)
+        }.then(if (panel) Modifier.pulls(pour) else Modifier).poured(pour, at::value)
     }
+    val pane = remember(corner, touched, there, flat, door, panel) {
+        Pane(
+            corner, { touched?.value ?: 0f }, { there.value * (1 - (door?.pour?.taken() ?: 0f)) }, { if (flat) touched?.value ?: 0f else 1f }, if (panel) at::value else null,
+        ).also { door?.pane = it }
+    }
+    SideEffect { held?.pane = pane }
     GlassPane(pane)
     return onGloballyPositioned {
         val place = it.place()
-        pane.follow(place, it.findRootCoordinates().size, scope)
+        if (panel) at.value = place else pane.follow(place, it.findRootCoordinates().size, scope)
         door?.place = place
-    }
+    }.face(door)
 }
 
 @Composable
@@ -207,14 +259,40 @@ private fun Piece(pane: Pane, glass: Glass, shader: RuntimeShader, bent: State<F
         if (there <= 0f || rests.width <= 1f || rests.height <= 1f) return@drawBehind
         val touched = pane.touched()
         val lifted = pane.lifted().coerceIn(0f, 1f)
-        val place = if (touched == 0f) rests else rests.inflate(min(rests.minDimension * 0.08f, 5.dp.toPx()) * touched)
+        val place = swollen(rests, touched)
+        val joined = pane.joined()?.takeIf { it.minDimension > 2f }?.let { swollen(it, touched) }
+        val round = pane.round?.invoke() ?: pane.corner.toPx()
         val bends = if (lifted > 0) bent.value else 0f
         // All places are those in the window.
         translate(-corner.value.x, -corner.value.y) {
-            if (bends < 1) with(lens) { plain(place, pane.corner.toPx(), lifted, touched.coerceAtLeast(0f), there * (1 - bends)) }
-            if (bends > 0) with(lens) { bent(place, pane.corner.toPx(), lifted, touched.coerceAtLeast(0f), there * bends, glass) }
+            val flat: DrawScope.() -> Unit = { if (bends < 1) plain(place, round, lifted, touched.coerceAtLeast(0f), there * (1 - bends), joined) }
+            flat()
+            val drawn = if (bends > 0) with(lens) { bent(place, joined, round, lifted, touched.coerceAtLeast(0f), there * bends, glass) } else null
+            pane.again = {
+                flat()
+                drawn?.let { drawLayer(it) }
+            }
         }
     })
+}
+
+/** So many times its size a piece has while it is touched. It keeps its shape, so a bar grows at its ends more than above and below. */
+internal fun Density.swell(size: Size, touched: Float) =
+    if (size.maxDimension <= 0f) 1f else 1 + 2 * min(size.minDimension * 0.08f, 5.dp.toPx()) * touched / size.maxDimension
+
+private fun Density.swollen(place: Rect, touched: Float) = if (touched == 0f) place else swell(place.size, touched).let { Rect(place.center - Offset(place.width, place.height) * (it / 2), place.size * it) }
+
+/**
+ * Flat it is dark enough for white writing on a white picture, and still to be seen on black. As glass it looks the same on black as [LENS], and white
+ * writing stays readable on a white picture. [joined] has no neck here.
+ */
+internal fun DrawScope.plain(place: Rect, corner: Float, lifted: Float, touched: Float, there: Float, joined: Rect? = null) {
+    if (place.width <= 1f || place.height <= 1f) return
+    val shape = squircle(place, corner)
+    if (joined != null) shape.op(shape, squircle(joined, joined.minDimension / 2), PathOperation.Union)
+    drawPath(shape, Color.Black, (0.5f + 0.28f * lifted) * there)
+    drawPath(shape, Color.White, (0.1f + (0.01f + 0.08f * touched) * lifted) * there)
+    if (lifted > 0) rim(place, corner, lifted * there)
 }
 
 /** What one piece keeps from picture to picture. */
@@ -222,25 +300,11 @@ private class Lens(private val context: GraphicsContext, private val shader: Run
     private var small: GraphicsLayer? = null
     private var lens: GraphicsLayer? = null
     private var blur = 0f
-    private val shape = Path()
-    private var shaped = Rect.Zero
 
-    /**
-     * Flat it is dark enough for white writing on a white picture, and still to be seen on black. As glass it looks the same on black as
-     * [LENS], and white writing stays readable on a white picture.
-     */
-    fun DrawScope.plain(place: Rect, corner: Float, lifted: Float, touched: Float, there: Float) {
-        if (shaped != place) squircle(place, corner, shape)
-        shaped = place
-        drawPath(shape, Color.Black, (0.5f + 0.28f * lifted) * there)
-        drawPath(shape, Color.White, (0.1f + (0.01f + 0.08f * touched) * lifted) * there)
-        if (lifted > 0) rim(place, corner, lifted * there)
-    }
-
-    fun DrawScope.bent(place: Rect, round: Float, lifted: Float, touched: Float, there: Float, glass: Glass) {
+    fun DrawScope.bent(place: Rect, joined: Rect?, round: Float, lifted: Float, touched: Float, there: Float, glass: Glass): GraphicsLayer {
         val small = small ?: context.createGraphicsLayer().also { small = it }
         val lens = lens ?: context.createGraphicsLayer().also { lens = it }
-        val all = place.inflate(AROUND.toPx())
+        val all = (if (joined == null) place else Rect(min(place.left, joined.left), min(place.top, joined.top), max(place.right, joined.right), max(place.bottom, joined.bottom))).inflate(AROUND.toPx())
         val corner = IntOffset(floor(all.left).toInt(), floor(all.top).toInt())
         val size = IntSize(ceil(all.right).toInt() - corner.x, ceil(all.bottom).toInt() - corner.y)
 
@@ -250,10 +314,8 @@ private class Lens(private val context: GraphicsContext, private val shader: Run
                 translate(glass.picture.left - corner.x, glass.picture.top - corner.y) { drawLayer(glass.behind) }
             }
         }
-        // A panel is thicker than a key: what is behind it is a little calmer. As clear as the menu of iOS 27's camera.
-        val thick = ((place.minDimension - 60.dp.toPx()) / 120.dp.toPx()).coerceIn(0f, 1f)
         // Never less than what hides that the picture was made smaller.
-        val blur = (1.4f + 1f * thick * lifted).dp.toPx() / SMALLER
+        val blur = (1.4f + 1.4f * lifted).dp.toPx() / SMALLER
         if (abs(blur - this@Lens.blur) > 0.02f) {
             this@Lens.blur = blur
             small.renderEffect = BlurEffect(blur, blur, TileMode.Clamp)
@@ -264,6 +326,16 @@ private class Lens(private val context: GraphicsContext, private val shader: Run
         shader.setFloatUniform("middle", place.center.x - corner.x, place.center.y - corner.y)
         shader.setFloatUniform("extent", place.width / 2, place.height / 2)
         shader.setFloatUniform("corner", bend.wide, bend.high, bend.power)
+        val other = joined?.let { bend(it.minDimension / 2, it.size) }
+        // Two in the same place are one without a neck.
+        val neck = 44.dp.toPx()
+        val join = joined?.let { neck * min(1f, (it.center - place.center).getDistance() / neck) * min(1f, it.minDimension / neck) * min(1f, place.minDimension / neck) } ?: 0f
+        shader.setFloatUniform("join", join)
+        shader.setFloatUniform("middle2", (joined?.center?.x ?: 0f) - corner.x, (joined?.center?.y ?: 0f) - corner.y)
+        shader.setFloatUniform("extent2", (joined?.width ?: 2f) / 2, (joined?.height ?: 2f) / 2)
+        shader.setFloatUniform("corner2", other?.wide ?: 1f, other?.high ?: 1f, other?.power ?: 2f)
+        // A bar lights up all over, a key from the finger.
+        shader.setFloatUniform("spot", if (place.width > 3 * place.height) 0.02f else 0.17f)
         shader.setFloatUniform("bezel", min(18.dp.toPx(), 0.95f * half))
         shader.setFloatUniform("lifted", lifted)
         shader.setFloatUniform("touched", touched)
@@ -276,6 +348,7 @@ private class Lens(private val context: GraphicsContext, private val shader: Run
         lens.renderEffect = RenderEffect.createRuntimeShaderEffect(shader, "behind").asComposeRenderEffect()
         lens.topLeft = corner
         drawLayer(lens)
+        return lens
     }
 
     fun release() {
@@ -295,6 +368,11 @@ private val LENS = """
     uniform float2 middle;
     uniform float2 extent; // half of the size
     uniform float3 corner;
+    uniform float2 middle2;
+    uniform float2 extent2;
+    uniform float3 corner2;
+    uniform float join;
+    uniform float spot;
     uniform float bezel;
     uniform float lifted;
     uniform float touched;
@@ -304,7 +382,13 @@ private val LENS = """
     uniform float4 window;
 
     $EDGE
-    float rim(float2 p) { return edge(p - middle, extent, corner); }
+    float rim(float2 p) {
+        float d = edge(p - middle, extent, corner);
+        if (join <= 0) return d;
+        // Two drops that touch are one, with a neck between them.
+        float other = edge(p - middle2, extent2, corner2), near = max(join - abs(d - other), 0) / join;
+        return min(d, other) - near * near * near * join / 6;
+    }
 
     // Beyond the screen it goes on as at its edge.
     half3 seen(float2 p) { return behind.eval(clamp(p, window.xy, window.zw)).rgb; }
@@ -325,22 +409,24 @@ private val LENS = """
         half3 c = behind.eval(p - bend).rgb;
         if (up > 0) c.rb = half2(behind.eval(p - bend * 0.92).r, behind.eval(p - bend * 1.08).b);
         half light = dot(c, half3(0.2126, 0.7152, 0.0722));
-        // Measured on that menu. A little darker on a bright picture, because here some of the writing is grey.
-        c = c * (0.41 - 0.1 * light) + 0.12;
+        // It keeps the light and the colour of the picture, in a menu as in a key, measured on the bars of iOS: only what is dark gets lighter, and what is bright
+        // so dark that white can be read on it.
+        half tone = 0.13 + 0.93 * light - 0.56 * light * light;
+        c = max(tone + (c - light) * min(tone / max(light, 0.1), 1.6), half3(0));
         float2 far = (p - finger) / ((26 + 44 * touched) * dp);
-        c += touched * (0.05 + 0.17 * exp(-dot(far, far)));
+        c += touched * (0.06 + spot * exp(-dot(far, far)));
 
-        // White at 0.1 on black at 0.5, as Lens.plain has it.
+        // White at 0.1 on black at 0.5, as [plain] has it.
         half4 all = half4(mix(half3(0.1), min(c, half3(1)), lifted), mix(0.55, 1, lifted));
         if (up > 0) {
             half3 near = 0.45 * seen(p + away * 8 * dp) + 0.33 * seen(p + away * 20 * dp) + 0.22 * seen(p + away * 36 * dp);
             half bright = dot(near, half3(0.2126, 0.7152, 0.0722));
-            half3 colour = mix(half3(1), near / max(max(near.r, max(near.g, near.b)), 0.05), min(3 * bright, 0.7)) * (1 + bright);
+            half3 colour = mix(half3(1), near / max(max(near.r, max(near.g, near.b)), 0.05), min(5 * bright, 0.85)) * (1 + bright);
             float line = (d + 0.4 * dp) / (0.42 * dp);
-            float lit = lifted * (0.42 * exp(-line * line) + 0.12 * exp(d / (2.7 * dp))) * (away.y * away.y + 0.5 * bright * bright);
+            float lit = lifted * (0.42 * exp(-line * line) + 0.12 * exp(d / (1.8 * dp))) * (away.y * away.y + 0.5 * bright * bright);
             half3 light = min(colour * lit, half3(1));
-            half most = max(light.r, max(light.g, light.b));
-            all = all * (1 - most) + half4(light, most);
+            // Added to the colour of the glass, which so stays in it.
+            all += half4(light, max(light.r, max(light.g, light.b))) * (1 - all);
         }
         return (all * cover + half4(0, 0, 0, shade) * (1 - cover)) * there;
     }

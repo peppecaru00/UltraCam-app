@@ -16,6 +16,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -36,7 +37,6 @@ import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -52,6 +52,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -71,7 +72,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -85,6 +85,7 @@ import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -122,18 +123,25 @@ import com.ultracam.clips.openRaw
 import com.ultracam.look.LOGS
 import com.ultracam.look.Luts
 import com.ultracam.look.Source
+import com.ultracam.ui.glass.Door
 import com.ultracam.ui.glass.GlassKey
+import com.ultracam.ui.glass.LocalGlass
+import com.ultracam.ui.glass.LocalTouches
 import com.ultracam.ui.glass.Motion
 import com.ultracam.ui.glass.OnGlass
 import com.ultracam.ui.glass.Passing
 import com.ultracam.ui.glass.Pill
 import com.ultracam.ui.glass.RoundKey
+import com.ultracam.ui.glass.SLIDER_KNOB
 import com.ultracam.ui.glass.Shown
+import com.ultracam.ui.glass.SliderFace
 import com.ultracam.ui.glass.Swap
 import com.ultracam.ui.glass.clearOfCamera
 import com.ultracam.ui.glass.closing
 import com.ultracam.ui.glass.dimmed
 import com.ultracam.ui.glass.liquid
+import com.ultracam.ui.glass.place
+import com.ultracam.ui.glass.rememberGlass
 import com.ultracam.ui.glass.swelling
 import com.ultracam.ui.glass.swing
 import java.io.IOException
@@ -162,6 +170,7 @@ fun galleryChoices(context: Context) = context.getSharedPreferences("gallery", C
 /**
  * One clip of [clips] in the whole window, with controls that a tap shows and that go away by themselves while it plays. A
  * double tap magnifies. It is as much [there] as its picture has grown out of its place in the grid, [home], into which it goes back when it [leaves].
+ * The question before [onDelete] comes out of the key that is [bin]. [onHdr] tells whether its picture is one that no glass can show.
  */
 @Composable
 fun ViewerScreen(
@@ -172,10 +181,12 @@ fun ViewerScreen(
     there: State<Float>,
     leaves: Boolean,
     home: () -> Rect?,
+    bin: Door,
     onClip: (Clip) -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
     onExport: (ExportSettings) -> Unit,
+    onHdr: (Boolean) -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -246,6 +257,11 @@ fun ViewerScreen(
     }
 
     val movie = playback as? MoviePlayback
+    val hdr = movie?.let { it.curve == null && it.hdr } == true
+    DisposableEffect(hdr) {
+        onHdr(hdr)
+        onDispose { onHdr(false) }
+    }
     val luts = lutsOf(context)
     val choices = remember { galleryChoices(context) }
     var chosen by remember { mutableStateOf(choices.getString("look", null) ?: LOOK_REC709) }
@@ -315,7 +331,9 @@ fun ViewerScreen(
         playback?.playing = playing
     }
     val room = remember { mutableStateOf(IntSize.Zero) }
-    val opened = animateFloatAsState(if (panel != null) 1f else 0f, Motion.smooth(), label = "panel")
+    val opened = animateFloatAsState(if (panel != null) 1f else 0f, if (panel != null) swing(0.4f, 0.18f) else swing(0.36f), label = "panel")
+    // The panel is on it too, although it is beside the picture: the light on its edge comes from there.
+    val glass = rememberGlass()
     Halves(there, opened, panel, room, {
         val text = when {
             problem != null -> problem
@@ -326,7 +344,7 @@ fun ViewerScreen(
         val problemText = @Composable {
             Passing(text, Modifier.align(Alignment.Center)) { Text(it, Modifier.padding(Space.xl).background(Band, plate).padding(Space.m), textAlign = TextAlign.Center) }
         }
-        if (GLASS) OnGlass({ picture() }, plain = movie?.let { it.curve == null && it.hdr } == true) {
+        if (GLASS) OnGlass({ picture() }, hdr, glass) {
             problemText()
             // Also beside a panel as wide as the window, so that what goes then stays where it is.
             Box(Modifier.fillMaxHeight().wrapContentWidth(Alignment.Start, unbounded = true).width(with(LocalDensity.current) { window.width.toDp() })) {
@@ -389,7 +407,7 @@ fun ViewerScreen(
                                     Shown(all) {
                                         Pill {
                                             if (exports) IconButton(R.drawable.gl_export, stringResource(R.string.export)) { side = Side.EXPORT }
-                                            IconButton(R.drawable.gl_delete, stringResource(R.string.delete), onClick = onDelete)
+                                            IconButton(R.drawable.gl_delete, stringResource(R.string.delete), Modifier.onGloballyPositioned { bin.place = it.place() }, onClick = onDelete)
                                         }
                                     }
                                 }
@@ -431,11 +449,13 @@ fun ViewerScreen(
             }
         }
     }) {
-        when (it) {
-            Side.DETAILS -> Panel({}, { side = null }, Modifier) { Details(clip, details) }
-            Side.LOOK -> Panel({ AddLut(shelf) }, { side = null }, Modifier, shelf.problem, shelf::forgetProblem) { Looks(look, luts, shelf) }
-            Side.EXPORT -> ExportPanel(Modifier, { onExport(it.copy(trimMs = trimMs)) }, { side = null }, logs = setOf(clip.log).takeIf { clip.kind == ClipKind.MOVIE }, look = look, onLook = onLook) {
-                Trim(trimMs, positionMs, durationMs) { trimMs = it }
+        CompositionLocalProvider(LocalGlass provides glass) {
+            when (it) {
+                Side.DETAILS -> Panel({}, { side = null }, Modifier) { Details(clip, details) }
+                Side.LOOK -> Panel({ AddLut(shelf) }, { side = null }, Modifier, shelf.problem, shelf::forgetProblem) { Looks(look, luts, shelf) }
+                Side.EXPORT -> ExportPanel(Modifier, { onExport(it.copy(trimMs = trimMs)) }, { side = null }, logs = setOf(clip.log).takeIf { clip.kind == ClipKind.MOVIE }, look = look, onLook = onLook) {
+                    Trim(trimMs, positionMs, durationMs) { trimMs = it }
+                }
             }
         }
     }
@@ -648,19 +668,9 @@ fun PlainSlider(value: Float, range: ClosedFloatingPointRange<Float>, onValue: (
     val touched = touches.swelling()
     if (GLASS) Slider(
         value.coerceIn(range), onValue, modifier, valueRange = range, onValueChangeFinished = onDone, interactionSource = touches,
-        thumb = {
-            Box(Modifier.size(26.dp, 18.dp).graphicsLayer {
-                scaleX = 1 + 0.25f * touched.value
-                scaleY = scaleX
-            }.background(Engraved, PILL))
-        },
-        track = { state ->
-            Canvas(Modifier.fillMaxWidth().height(5.dp)) {
-                val round = size.height / 2
-                drawPath(squircle(size.toRect(), round), Engraved, 0.28f)
-                drawPath(squircle(size.toRect().copy(right = size.width * (state.value - range.start) / (range.endInclusive - range.start)), round), Engraved)
-            }
-        },
+        // Drawn with the track, which it bends as glass.
+        thumb = { Spacer(Modifier.size(SLIDER_KNOB)) },
+        track = { state -> SliderFace({ (state.value - range.start) / (range.endInclusive - range.start) }, { touched.value }) },
     ) else Slider(
         value.coerceIn(range), onValue, modifier, valueRange = range, onValueChangeFinished = onDone,
         colors = SliderDefaults.colors(thumbColor = Engraved, activeTrackColor = Engraved, inactiveTrackColor = Faint.copy(alpha = 0.35f)),
@@ -697,9 +707,14 @@ fun TopBar(title: String, modifier: Modifier = Modifier, keys: @Composable RowSc
 }
 
 @Composable
-fun IconButton(icon: Int, name: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) = Box(
-    // On glass seven of them side by side have to leave room between their pieces.
-    modifier.size(if (GLASS) 44.dp else KEY_SIZE).clickable(enabled, role = Role.Button, onClick = onClick).semantics { contentDescription = name }
-        .dimmed(!enabled, 0.4f),
-    Alignment.Center,
-) { Swap(icon) { Icon(painterResource(it), null, Modifier.size(24.dp)) } }
+fun IconButton(icon: Int, name: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+    val touches = remember { MutableInteractionSource() }
+    val around = LocalTouches.current
+    if (around != null) LaunchedEffect(around) { touches.interactions.collect(around::emit) }
+    Box(
+        // On glass seven of them side by side have to leave room between their pieces.
+        modifier.size(if (GLASS) 44.dp else KEY_SIZE).clickable(touches, LocalIndication.current, enabled, role = Role.Button, onClick = onClick).semantics { contentDescription = name }
+            .dimmed(!enabled, 0.4f),
+        Alignment.Center,
+    ) { Swap(icon) { Icon(painterResource(it), null, Modifier.size(24.dp)) } }
+}

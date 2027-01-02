@@ -26,6 +26,8 @@ internal class DngFacts(header: ByteArray) {
     val neutral: DoubleArray?
     val forward: IntArray?
     val lift: Float
+    /** As in [FrameInfo.noise]. */
+    val noise: Pair<Double, Double>?
     val calibrations: List<Calibration>
     val shading: Shading?
     /** The rows of the sensor that [shading] covers, and how many of them are above the clip's first. */
@@ -47,6 +49,7 @@ internal class DngFacts(header: ByteArray) {
             neutral = numbers(50728)
             forward = pairs(50964)
             lift = 2.0.pow(number(50730) ?: 0.0).toFloat()
+            noise = numbers(51041)?.let { it[0] to it[1] }
             calibrations = (0..1).mapNotNull { i -> pairs(50721 + i)?.let { Calibration(whole(50778 + i), it, pairs(50723 + i)) } }
             val map = entries[51009]?.let { gainMaps(it.at) }
             shading = map?.first
@@ -62,7 +65,7 @@ internal class DngFacts(header: ByteArray) {
             val entry = at + 2 + i * 12
             val type = data.getShort(entry + 2).toInt()
             val count = data.getInt(entry + 4)
-            val size = when (type) { 3 -> 2; 4 -> 4; 5, 10 -> 8; else -> 1 }
+            val size = when (type) { 3 -> 2; 4 -> 4; 5, 10, 12 -> 8; else -> 1 }
             entries[data.getShort(entry).toInt() and 0xffff] = Entry(type, count, if (size * count <= 4) entry + 8 else data.getInt(entry + 8))
         }
     }
@@ -75,6 +78,7 @@ internal class DngFacts(header: ByteArray) {
             when (type) {
                 3 -> (data.getShort(at + it * 2).toInt() and 0xffff).toDouble()
                 4 -> data.getInt(at + it * 4).toDouble()
+                12 -> data.getDouble(at + it * 8)
                 else -> data.getInt(at + it * 8).toDouble() / data.getInt(at + it * 8 + 4)
             }
         }

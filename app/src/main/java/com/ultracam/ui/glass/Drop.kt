@@ -29,6 +29,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -44,6 +45,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.ultracam.ui.Body
+import com.ultracam.ui.CHOICE_GROWS
 import com.ultracam.ui.EDGE
 import com.ultracam.ui.Hand
 import com.ultracam.ui.bend
@@ -57,18 +60,29 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** So calmly a drop goes along a row that slides itself, in seconds as in [swing]. The row goes the same way, or one would run after the other. */
+internal const val GLIDES = 0.6f
+
 /** Around a row, for a drop that is larger than what it lies on. */
 private val ROOM = 28.dp
 
-/** So far in a second it stretches as much as it can, which is [STRETCH] of its length. */
+/** So far in a second it stretches as much as it can, which is [STRETCH] of its length, but never more than of [LONG]. */
 private val FAST = 1100.dp
 private const val STRETCH = 0.28f
+private val LONG = 120.dp
+
+/** So wide is the edge that bends, and so much larger is what is written below. */
+private val BEZEL = 18.dp
+private const val SWELL = 0.18f
+
+/** The same for a choice: its writing goes up to the ends, which would be smeared. */
+private val THIN = 7.dp
 
 /** So far it can be pulled out of its row. */
 private val GIVE = 8.dp
 
 /** Farther out of its row it never is, because there are other keys. */
-private val OUT = 8.dp
+private val OUT = 14.dp
 
 /** So long the camera has to take over what was chosen, or the drop goes back. */
 private const val WAIT_MS = 800L
@@ -92,6 +106,9 @@ internal class Drop(private val scope: CoroutineScope, private var chosen: Int, 
     private var held by mutableStateOf(false)
     private var waiting: Job? = null
 
+    /** What can be seen of a row that slides, in the row. Lifted off it stays in there. */
+    internal var seen: (() -> ClosedFloatingPointRange<Float>)? = null
+
     /** The chosen one, or the one the finger is at. */
     var on by mutableIntStateOf(chosen)
         private set
@@ -108,11 +125,17 @@ internal class Drop(private val scope: CoroutineScope, private var chosen: Int, 
             if (size.value.isEmpty()) return null
             val more = with(density) { 2 * grow.toPx() } * lifted
             val fast = with(density) { FAST.toPx() }
-            val x = min(abs(centre.velocity.x) / fast, 1f) * STRETCH
-            val y = min(abs(centre.velocity.y) / fast, 1f) * STRETCH
+            val most = STRETCH * min(1f, with(density) { LONG.toPx() } / size.value.width)
+            val x = min(abs(centre.velocity.x) / fast, 1f) * most
+            val y = min(abs(centre.velocity.y) / fast, 1f) * most
             val now = Size((size.value.width + more) * (1 + x - y / 2), (size.value.height + more) * (1 + y - x / 2))
-            return between(Rect(centre.value - Offset(now.width / 2, now.height / 2), now), row?.size?.width ?: return null, with(density) { OUT.toPx() })
+            val place = between(Rect(centre.value - Offset(now.width / 2, now.height / 2), now), row?.size?.width ?: return null, with(density) { OUT.toPx() })
+            return if (lifted > 0) seen?.let { within(place, it(), min(lifted, 1f)) } ?: place else place
         }
+
+    private val full = grow <= CHOICE_GROWS
+    val bezel get() = with(density) { (if (full) THIN else BEZEL).toPx() }
+    fun swell(wide: Float) = if (full) swell(wide, with(density) { grow.toPx() }) else SWELL
 
     fun window() = place?.translate(corner)
 
@@ -138,11 +161,11 @@ internal class Drop(private val scope: CoroutineScope, private var chosen: Int, 
             size.snapTo(to.size)
             return
         }
-        scope.launch { size.animateTo(to.size, Motion.snappy()) }
+        scope.launch { size.animateTo(to.size, if (seen == null) Motion.snappy() else swing(GLIDES)) }
         if (!held) go(to.center)
     }
 
-    private fun go(to: Offset) = scope.launch { centre.animateTo(to, swing(0.45f, 0.24f)) }
+    private fun go(to: Offset) = scope.launch { centre.animateTo(to, if (seen == null) swing(0.45f, 0.24f) else swing(GLIDES)) }
     private fun lift() = scope.launch { up.animateTo(1f, swing(0.25f, 0.2f)) }
 
     /** Also after a short tap it is seen as a drop first. */
@@ -212,6 +235,17 @@ internal fun reach(places: Map<Int, Rect>, on: Int, finger: Offset, give: Float)
 /** [place] pressed together at the sides of a row that is so [wide], where it would be more than [out] beside it. */
 internal fun between(place: Rect, wide: Int, out: Float) = Rect(max(place.left, -out), place.top, min(place.right, wide + out), place.bottom)
 
+/** [place] pressed together at the ends of what is [seen], as far as it is [lifted]. What is beyond them stays there, as a small one. */
+internal fun within(place: Rect, seen: ClosedFloatingPointRange<Float>, lifted: Float): Rect {
+    val least = min(place.width, place.height)
+    val left = min(max(place.left, seen.start), place.right - least)
+    val right = max(min(place.right, seen.endInclusive), left + least)
+    return Rect(place.left + (left - place.left) * lifted, place.top, place.right + (right - place.right) * lifted, place.bottom)
+}
+
+/** Only so much that what is written moves half as far out as the drop [grow]s. */
+internal fun swell(wide: Float, grow: Float) = min(SWELL, grow / wide)
+
 /** The drop on the [selected] one of so [many]. */
 @Composable
 internal fun rememberDrop(selected: Int, many: Int, grow: Dp): Drop {
@@ -228,11 +262,11 @@ internal fun rememberDrop(selected: Int, many: Int, grow: Dp): Drop {
 /**
  * On the row that [drop] is in, below what is written there. It can be dragged to all that are [possible]. With [atOnce] it also comes to a finger that only
  * touches, which is nothing for a row that is scrolled. In one that [slides] sideways itself it only goes to what is tapped. [rest] draws it flat, with as much of it as is asked for. A row on a [Glass] has a [Pane] for the
- * glass itself, which bends the picture, and no [body] here.
+ * glass itself, which bends the picture, and no [body] here. With a [scene] the drop also bends that: it draws what the row lies on and what is around it.
  */
 @Composable
 internal fun Modifier.drop(
-    drop: Drop, possible: (Int) -> Boolean, onSelect: (Int) -> Unit, atOnce: Boolean = false, body: Boolean = true, slides: Boolean = false, rest: DrawScope.(Rect, Float) -> Unit,
+    drop: Drop, possible: (Int) -> Boolean, onSelect: (Int) -> Unit, atOnce: Boolean = false, body: Boolean = true, slides: Boolean = false, scene: (DrawScope.() -> Unit)? = null, rest: DrawScope.(Rect, Float) -> Unit,
 ): Modifier {
     val context = LocalGraphicsContext.current
     val haptics = LocalHapticFeedback.current
@@ -240,7 +274,14 @@ internal fun Modifier.drop(
     val select by rememberUpdatedState(onSelect)
     val shader = remember { RuntimeShader(DROP) }
     val lens = remember(context) { context.createGraphicsLayer() }
-    DisposableEffect(lens) { onDispose { context.releaseGraphicsLayer(lens) } }
+    val sight = remember { RuntimeShader(SCENE) }
+    val ground = remember(context) { context.createGraphicsLayer() }
+    DisposableEffect(lens, ground) {
+        onDispose {
+            context.releaseGraphicsLayer(lens)
+            context.releaseGraphicsLayer(ground)
+        }
+    }
     return onPlaced { drop.row = it }.onGloballyPositioned { drop.corner = it.place().topLeft }.pointerInput(drop, atOnce, slides) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
@@ -268,18 +309,40 @@ internal fun Modifier.drop(
     }.drawWithContent {
         val place = drop.place ?: return@drawWithContent drawContent()
         val lifted = drop.lifted
-        rest(place, (1 - lifted).coerceIn(0f, 1f))
-        if (lifted <= 0f) return@drawWithContent drawContent()
+        if (lifted <= 0f) {
+            rest(place, 1f)
+            return@drawWithContent drawContent()
+        }
         val room = ROOM.roundToPx()
-        lens.record(IntSize(ceil(size.width).toInt() + 2 * room, ceil(size.height).toInt() + 2 * room)) {
+        val all = IntSize(ceil(size.width).toInt() + 2 * room, ceil(size.height).toInt() + 2 * room)
+        val corner = bend(place.minDimension / 2, place.size)
+        if (scene != null) {
+            val row = size
+            ground.record(all) {
+                drawRect(Body)
+                translate(room.toFloat(), room.toFloat()) { inset(0f, 0f, size.width - row.width, size.height - row.height) { scene() } }
+            }
+            sight.setFloatUniform("middle", place.center.x + room, place.center.y + room)
+            sight.setFloatUniform("extent", place.width / 2, place.height / 2)
+            sight.setFloatUniform("corner", corner.wide, corner.high, corner.power)
+            sight.setFloatUniform("lifted", min(lifted, 1f))
+            sight.setFloatUniform("dp", 1.dp.toPx())
+            ground.renderEffect = RenderEffect.createRuntimeShaderEffect(sight, "scene").asComposeRenderEffect()
+            ground.topLeft = IntOffset(-room, -room)
+            drawLayer(ground)
+        }
+        rest(place, (1 - lifted).coerceIn(0f, 1f))
+        lens.record(all) {
             translate(room.toFloat(), room.toFloat()) { this@drawWithContent.drawContent() }
         }
-        val corner = bend(place.minDimension / 2, place.size)
         shader.setFloatUniform("middle", place.center.x + room, place.center.y + room)
         shader.setFloatUniform("extent", place.width / 2, place.height / 2)
         shader.setFloatUniform("corner", corner.wide, corner.high, corner.power)
         shader.setFloatUniform("lifted", min(lifted, 1f))
+        shader.setFloatUniform("swell", drop.swell(place.width))
+        shader.setFloatUniform("bends", drop.bezel)
         shader.setFloatUniform("body", if (body) 1f else 0f)
+        shader.setFloatUniform("fill", if (body && scene == null) 1f else 0f)
         shader.setFloatUniform("dp", 1.dp.toPx())
         shader.setFloatUniform("chosen", Hand.red, Hand.green, Hand.blue)
         lens.renderEffect = RenderEffect.createRuntimeShaderEffect(shader, "written").asComposeRenderEffect()
@@ -287,6 +350,34 @@ internal fun Modifier.drop(
         drawLayer(lens)
     }
 }
+
+/**
+ * What the row lies on and the row itself, through the drop. In its middle it is as it was. Towards the edge the drop shows what is farther out, each
+ * colour a little farther than the one before, so that what is beside the bar runs around in it as a ring.
+ */
+private const val SCENE = """
+    uniform shader scene;
+    uniform float2 middle;
+    uniform float2 extent;
+    uniform float3 corner;
+    uniform float lifted;
+    uniform float dp;
+
+    $EDGE
+    float rim(float2 p) { return edge(p - middle, extent, corner); }
+
+    half4 main(float2 p) {
+        float d = rim(p);
+        float cover = clamp(0.5 - d, 0, 1);
+        if (cover <= 0) return half4(0);
+        float up = clamp(1 + d / (16 * dp), 0, 1);
+        float2 away = float2(0);
+        if (up > 0) away = normalize(float2(rim(p + float2(1, 0)) - rim(p - float2(1, 0)), rim(p + float2(0, 1)) - rim(p - float2(0, 1))) + 1e-5);
+        float2 bend = away * 13 * dp * lifted * up * sqrt(up);
+        half3 c = half3(scene.eval(p + bend * 0.78).r, scene.eval(p + bend).g, scene.eval(p + bend * 1.22).b);
+        return half4(min(c + 0.03 * lifted, half3(1)), 1) * cover;
+    }
+"""
 
 /**
  * What is written in the row, and the drop over it: that makes it larger in the middle, bends it at the edge, each colour by a little more than the one
@@ -298,7 +389,10 @@ private const val DROP = """
     uniform float2 extent; // half of the size
     uniform float3 corner;
     uniform float lifted;
+    uniform float swell;
+    uniform float bends;
     uniform float body;
+    uniform float fill;
     uniform float dp;
     uniform float3 chosen;
 
@@ -315,23 +409,23 @@ private const val DROP = """
         float cover = clamp(0.5 - d, 0, 1);
         if (cover <= 0) return below;
 
-        float bezel = min(14 * dp, 0.95 * min(extent.x, extent.y));
+        float bezel = min(bends, 0.95 * min(extent.x, extent.y));
         float up = clamp(1 + d / bezel, 0, 1);
         float2 away = float2(0);
         if (up > 0) away = normalize(float2(rim(p + float2(1, 0)) - rim(p - float2(1, 0)), rim(p + float2(0, 1)) - rim(p - float2(0, 1))) + 1e-5);
         float steep = up * up * up;
         float2 bend = away * bezel * lifted * steep / sqrt(1.6 - 0.9 * steep * steep);
-        float2 at = middle + (p - middle) / (1 + 0.12 * lifted);
-        half4 red = written.eval(at - bend * 0.94), green = written.eval(at - bend), blue = written.eval(at - bend * 1.06);
+        float2 at = middle + (p - middle) / (1 + swell * lifted);
+        half4 red = written.eval(at - bend * 0.86), green = written.eval(at - bend), blue = written.eval(at - bend * 1.14);
         half4 c = half4(red.r, green.g, blue.b, green.a);
         // The writing that isn't chosen is grey, at 0.78 of white.
         half3 ink = min(half3(most(red), most(green), most(blue)) / 0.78, half3(1));
         // Where only one colour of it is, that is light and hides nothing. Nothing dark behind it is seen, nor what would be mirrored in the outermost edge.
-        c = mix(c, half4(ink * half3(chosen), ink.g), min(2 * lifted, 1)) * mix(1, smoothstep(0, -5 * dp, d), lifted);
+        c = mix(c, half4(ink * half3(chosen), ink.g), min(2 * lifted, 1)) * mix(1, smoothstep(0, mix(-1.5, -9, away.y * away.y) * dp, d), lifted);
 
-        half4 all = c + half4(0.1 * body * lifted) * (1 - c.a);
+        half4 all = c + half4(0.1 * fill * lifted) * (1 - c.a);
         float line = (d + 0.4 * dp) / (0.42 * dp);
-        half light = body * lifted * (0.5 * exp(-line * line) + 0.16 * exp(d / (2.7 * dp))) * (0.25 + 0.75 * away.y * away.y);
+        half light = body * lifted * (0.36 * exp(-line * line) + 0.08 * exp(d / (2.7 * dp))) * (0.25 + 0.75 * away.y * away.y);
         all = all * (1 - light) + half4(light);
         return mix(below, all, cover);
     }

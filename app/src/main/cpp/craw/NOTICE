@@ -1,0 +1,16 @@
+This folder has parts of Cinematic RAW Studio by matthew777777 (https://github.com/matthew777777):
+
+  DenseEncoder.cpp   src/Dense.cpp of https://github.com/matthew777777/CinematicRAWStudio-Encoder, commit f76a4bc, changed in one marked place
+  DenseDecoder.cpp   src/Dense.cpp of https://github.com/matthew777777/CinematicRAWStudio-Decoder, commit ee96905, changed in one marked place
+  Dense.h            both of their src/Dense.h in one file, changed for UltraCam
+
+The format they write is described in https://github.com/matthew777777/CinematicRAWStudio-Spec, SPEC 3.10.
+They are under the Apache License, Version 2.0, see LICENSE. The notices that came with them:
+
+  Cinematic RAW Studio (.CRAW) Encoder
+  Copyright 2026 The Cinematic RAW Studio Authors
+
+  Cinematic RAW Studio (.CRAW) Decoder
+  Copyright 2026 The Cinematic RAW Studio Authors
+
+  This product is licensed under the Apache License, Version 2.0.

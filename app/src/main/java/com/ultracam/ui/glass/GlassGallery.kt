@@ -1,6 +1,7 @@
 package com.ultracam.ui.glass
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -20,6 +21,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -35,10 +38,9 @@ import com.ultracam.ui.KEY_SIZE
 import com.ultracam.ui.Space
 import com.ultracam.ui.Type
 
-/** [content] on glass over [picture], both in the whole space. [plain] is for what the glass can't show, as on a camera screen. */
+/** [content] on [glass] over [picture], both in the whole space. [plain] is for what the glass can't show, as on a camera screen. */
 @Composable
-fun OnGlass(picture: @Composable BoxScope.() -> Unit, plain: Boolean = false, content: @Composable BoxScope.() -> Unit) {
-    val glass = rememberGlass()
+fun OnGlass(picture: @Composable BoxScope.() -> Unit, plain: Boolean = false, glass: Glass = rememberGlass(), content: @Composable BoxScope.() -> Unit) {
     SideEffect { glass.plain = plain }
     CompositionLocalProvider(LocalGlass provides glass) {
         Box(Modifier.fillMaxSize().lights(glass)) {
@@ -87,13 +89,21 @@ fun BoxScope.Header(title: String, keys: @Composable RowScope.() -> Unit) = Row(
     keys()
 }
 
-/** One icon on a drop of glass. */
+/** One icon on a drop of glass, which may be the [door] of something. */
 @Composable
-fun RoundKey(icon: Int, name: String, enabled: Boolean = true, onClick: () -> Unit) = Round(name, enabled, onClick) {
+fun RoundKey(icon: Int, name: String, enabled: Boolean = true, door: Door? = null, onClick: () -> Unit) = Round(name, enabled, onClick, door) {
     Icon(painterResource(icon), null, Modifier.size(24.dp).dimmed(!enabled, 0.4f))
 }
 
-/** Keys that belong together share a piece of glass. For a single one it is round. */
+/** Where the keys on a [Pill] tell it that they are touched. */
+internal val LocalTouches = staticCompositionLocalOf<MutableInteractionSource?> { null }
+
+/** Keys that belong together share a piece of glass, which swells and lights up with each of them. For a single one it is round. */
 @Composable
-fun Pill(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) =
-    Row(modifier.defaultMinSize(KEY_SIZE, KEY_SIZE).glass(), Arrangement.Center, Alignment.CenterVertically, content)
+fun Pill(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    val touches = remember { MutableInteractionSource() }
+    val touched = touches.swelling()
+    CompositionLocalProvider(LocalTouches provides touches) {
+        Row(modifier.defaultMinSize(KEY_SIZE, KEY_SIZE).glass(touched = touched).swells(touched), Arrangement.Center, Alignment.CenterVertically, content)
+    }
+}

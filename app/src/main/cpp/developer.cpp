@@ -6,9 +6,13 @@
 
 #include <algorithm>
 #include <array>
-#include <android/hardware_buffer_jni.h>
 #include <cmath>
+#ifdef __ANDROID__
+#include <android/hardware_buffer_jni.h>
 #include <jni.h>
+#else
+struct __fp16 { _Float16 value; __fp16(float from) : value(static_cast<_Float16>(from)) {} };
+#endif
 #include <utility>
 
 namespace {
@@ -210,6 +214,18 @@ public:
         return write(back, *out, warps, count, plain, covers);
     }
 
+    const char *read(int back, uint16_t *into) override {
+        const cl::Int w = shape.outWidth, h = shape.outHeight;
+        const size_t bytes = size_t(w) * size_t(h) * 4;
+        cl::Int e = 0;
+        if (!plane && !(plane = keep(api.clCreateBuffer(context, cl::kReadWrite | cl::kAllocateHostPointer, bytes, nullptr, &e)))) return "no memory";
+        if (const char *problem = write(back, {plane, w, w * h, w, w, h}, nullptr, 0)) return problem;
+        void *mapped = api.clEnqueueMapBuffer(queue, plane, 1, cl::kMapRead, 0, bytes, 0, nullptr, nullptr, &e);
+        if (e || !mapped) return "the graphics chip refused a picture";
+        memcpy(into, mapped, bytes);
+        return api.clEnqueueUnmapMemObject(queue, plane, mapped, 0, nullptr, nullptr) ? "the graphics chip refused a picture" : nullptr;
+    }
+
     const char *peek(int back, const float *warps, int count, int w, int h, uint8_t *into) override {
         if (back < 0 || back > shape.ahead || back >= turn || (warps && (count < 1 || count > kMostWarps))) return "there is no picture yet";
         if (smallWidth != w || smallHeight != h) small = image(cl::kRgba, cl::kUnorm8, size_t(smallWidth = w), size_t(smallHeight = h));
@@ -376,7 +392,7 @@ private:
 
     const Shape shape;
     const int width, height, scale;
-    /** Only for [pack]. */
+    /** Only for [pack] and, the last one, [read]. */
     cl::Memory places = nullptr, plane = nullptr;
     Slots<cl::Memory> slots{4};
     cl::Kernel bright = nullptr, tinted = nullptr;
@@ -451,6 +467,7 @@ std::unique_ptr<Developer> Developer::create(Shape shape, std::string &problem) 
     return developer;
 }
 
+#ifdef __ANDROID__
 /** Throws IllegalStateException when the phone can't do this. */
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_ultracam_camera_NativeDeveloper_create(JNIEnv *env, jobject, jint width, jint height, jint outWidth, jint outHeight, jint scale, jboolean glance, jint redX, jint redY, jint curve,
@@ -567,3 +584,4 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_ultracam_camera_NativeDeveloper_pa
     reinterpret_cast<Clip *>(clip)->add(std::move(picture), uint32_t(steps), {});
     return nullptr;
 }
+#endif

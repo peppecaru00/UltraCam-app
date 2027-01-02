@@ -57,6 +57,14 @@ internal class RawSource(context: Context, clip: Clip) : AutoCloseable {
         return into.position() - before
     }
 
+    /** How the phone moved, see [com.ultracam.raw.motionLog]. Null when the clip doesn't say. */
+    fun motion(): String? = reader.motion?.let { range ->
+        val log = ByteBuffer.allocate((range.last + 1 - range.first).toInt())
+        val channel = FileInputStream(soundFile.fileDescriptor).channel // as above
+        while (log.hasRemaining()) if (channel.read(log, range.first + log.position()) < 0) break
+        String(log.array(), 0, log.position())
+    }
+
     override fun close() {
         reader.close()
         soundFile.close()

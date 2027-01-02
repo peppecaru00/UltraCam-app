@@ -17,12 +17,13 @@ class DngFactsTest {
             val clip = ClipInfo(4080, height, 60, orientation(270), cfaPattern(arrangement), "Maker", "Model", "2026:12:24 10:00:00", listOf(daylight, tungsten), 14, sensorRows)
             val shading = Shading(17, 13, FloatArray(17 * 13 * 4) { 1 + it / 1000f })
             val about = DngFacts(
-                dngHeader(clip, FrameInfo(7, FloatArray(4) { 1024f }, 16383, intArrayOf(500_000, 1_000_000, 1_000_000, 1_000_000, 650_000, 1_000_000), lift = 5.66f, forward = matrix(1, 2, 3, 4, 5, 6, 7, 8, -9), shading = shading)),
+                dngHeader(clip, FrameInfo(7, FloatArray(4) { 1024f }, 16383, intArrayOf(500_000, 1_000_000, 1_000_000, 1_000_000, 650_000, 1_000_000), lift = 5.66f, forward = matrix(1, 2, 3, 4, 5, 6, 7, 8, -9), shading = shading, noise = 1.85e-5 to 4.1e-9)),
             )
             assertEquals(listOf(4080, height, 14, 60, 270, 16383), about.run { listOf(width, height, bits, fps, rotation, white) })
             assertArrayEquals(cfaPattern(arrangement), about.cfa)
             assertEquals(1024f, about.black, 0f)
             assertEquals(5.66f, about.lift, 0.005f)
+            assertEquals(1.85e-5 to 4.1e-9, about.noise)
             assertArrayEquals(doubleArrayOf(0.5, 1.0, 0.65), about.neutral!!, 0.0)
             assertArrayEquals(matrix(1, 2, 3, 4, 5, 6, 7, 8, -9), about.forward)
             // Sorted by temperature in the file.
@@ -42,6 +43,7 @@ class DngFactsTest {
         assertEquals(1f, about.lift, 0f)
         assertNull(about.neutral)
         assertNull(about.forward)
+        assertNull(about.noise)
         assertNull(about.shading)
     }
 

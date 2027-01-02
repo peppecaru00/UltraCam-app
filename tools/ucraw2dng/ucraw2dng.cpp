@@ -1,116 +1,18 @@
-// Turns .ucraw clips into the CinemaDNG folders the app would have recorded: numbered DNG files and a WAV file, in a
-// folder with the clip's name next to it. Never overwrites anything. The format is described in ucraw.h. For clips that
+// Turns .ucraw clips into the CinemaDNG folders the app would have recorded: numbered DNG files, a WAV file and how the phone
+// moved (for Gyroflow), in a folder with the clip's name next to it. Never overwrites anything. The format is described in ucraw.h. For clips that
 // weren't compressed without loss it needs ffmpeg, version 8 or newer.
 // Build here with:
-//   g++ -std=c++17 -O3 -Wall -Wextra -static -municode -I ../../app/src/main/cpp ucraw2dng.cpp -o ucraw2dng.exe
-#include "ucraw.h"
+//   g++ -std=c++20 -O3 -Wall -Wextra -static -municode -I ../../app/src/main/cpp ucraw2dng.cpp ../../app/src/main/cpp/craw/*.cpp -o ucraw2dng.exe
+#include "../clips.h"
 
 #include <atomic>
-#include <cstdio>
-#include <filesystem>
 #include <mutex>
 #include <new>
-#include <string>
-#include <system_error>
 #include <thread>
-#ifdef _WIN32
-#include <windows.h>
-#endif
-
-namespace fs = std::filesystem;
-
-/** A file that is closed at the end, for more than 2 GB and any name. */
-class File {
-    FILE *f;
-public:
-    File(const fs::path &path, bool create) {
-#ifdef _WIN32
-        f = _wfopen(path.c_str(), create ? L"wbx" : L"rb");
-#else
-        f = fopen(path.c_str(), create ? "wbx" : "rb");
-#endif
-    }
-    ~File() { if (f) fclose(f); }
-    File(const File &) = delete;
-    explicit operator bool() const { return f; }
-
-    bool read(uint64_t at, void *to, size_t bytes) {
-#ifdef _WIN32
-        return _fseeki64(f, int64_t(at), SEEK_SET) == 0 && fread(to, 1, bytes, f) == bytes;
-#else
-        return fseeko(f, off_t(at), SEEK_SET) == 0 && fread(to, 1, bytes, f) == bytes;
-#endif
-    }
-    bool write(const void *from, size_t bytes) { return fwrite(from, 1, bytes, f) == bytes; }
-    bool close() {
-        const bool good = fclose(f) == 0;
-        f = nullptr;
-        return good;
-    }
-};
-
-/** A file that could not be completed is removed. */
-static bool save(const fs::path &path, const uint8_t *data, size_t bytes) {
-    File out(path, true);
-    if (!out) return false;
-    if (out.write(data, bytes) && out.close()) return true;
-    out.close();
-    std::error_code ignored;
-    fs::remove(path, ignored);
-    return false;
-}
-
-enum class Sound { NONE, GOOD, DAMAGED, NOT_SAVED };
-
-static Sound saveSound(File &file, const ucraw::Place &place, const fs::path &path) {
-    File out(path, true);
-    if (!out) return Sound::NOT_SAVED;
-    std::vector<uint8_t> block(1 << 20);
-    uint64_t sum = ucraw::checksum(reinterpret_cast<const uint8_t *>(&place.head), sizeof place.head), at = place.at + sizeof place.head, stored;
-    for (uint64_t left = place.head.bytes; left > 0;) {
-        const size_t part = size_t(std::min<uint64_t>(left, block.size())), whole = size_t(ucraw::aligned(part));
-        if (!file.read(at, block.data(), whole)) return Sound::DAMAGED;
-        if (!out.write(block.data(), part)) return Sound::NOT_SAVED;
-        sum = ucraw::checksum(block.data(), whole, sum);
-        at += whole;
-        left -= part;
-    }
-    if (!out.close()) return Sound::NOT_SAVED;
-    return file.read(at, &stored, 8) && stored == sum ? Sound::GOOD : Sound::DAMAGED;
-}
-
-/**
- * Has ffmpeg decode [pictures] and calls [use] with each. It runs in the clip's new folder, so no name of the user's
- * gets into the command. [group] is different for each call. Returns how many came out.
- */
-template <class Use> static size_t decode(const std::vector<uint8_t> &pictures, size_t group, const ucraw::Frame &f, size_t count, Use &&use) {
-    const std::string file = "~" + std::to_string(group) + ".apv", command = "ffmpeg -v error -threads 1 -i " + file + " -f rawvideo -pix_fmt yuv422p10le -";
-    const ucraw::Coded coded(f);
-    const size_t luma = size_t(coded.width) * coded.height;
-    std::vector<uint16_t> picture(luma * 2);
-    size_t done = 0;
-    if (!save(file, pictures.data(), pictures.size())) return 0;
-#ifdef _WIN32
-    FILE *out = _popen(command.c_str(), "rb");
-#else
-    FILE *out = popen(command.c_str(), "r");
-#endif
-    while (out && done < count && fread(picture.data(), 2, picture.size(), out) == picture.size()) {
-        use(done++, ucraw::Planes{picture.data(), &picture[luma], &picture[luma + luma / 2], coded.width, coded.width / 2, 1, 0});
-    }
-#ifdef _WIN32
-    if (out) _pclose(out);
-#else
-    if (out) pclose(out);
-#endif
-    std::error_code ignored;
-    fs::remove(file, ignored);  // fails while another worker's ffmpeg lives, which has inherited it
-    return done;
-}
 
 /** Returns whether everything in the clip was converted. */
 static bool convert(const fs::path &clip) {
-    const std::string name = clip.filename().u8string();
+    const std::string name = text(clip.filename());
     const auto stop = [&](const std::string &why) {
         printf("%s: %s\n", name.c_str(), why.c_str());
         return false;
@@ -124,17 +26,12 @@ static bool convert(const fs::path &clip) {
     const auto &frames = contents.frames;
 
     ucraw::Loaded first;
-    const bool coded = std::any_of(frames.begin(), frames.end(), [&](const ucraw::Place &place) { return ucraw::loadFrame(file, place.at, first); }) && first.frame.compression;
-#ifdef _WIN32
-    const char *check = "ffmpeg -v error -h decoder=apv 2>&1 | findstr /C:\"Decoder apv\" >nul";
-#else
-    const char *check = "ffmpeg -v error -h decoder=apv 2>&1 | grep -q 'Decoder apv'";
-#endif
-    if (coded && system(check) != 0) return stop("needs ffmpeg 8 or newer, because the phone's APV encoder made the clip smaller. Get it from ffmpeg.org and put ffmpeg.exe next to this program.");
+    const bool coded = std::any_of(frames.begin(), frames.end(), [&](const ucraw::Place &place) { return ucraw::loadFrame(file, place.at, first); }) && isApv(first.frame);
+    if (coded && !decodesApv()) return stop("needs ffmpeg 8 or newer, because the phone's APV encoder made the clip smaller. Get it from ffmpeg.org and put ffmpeg.exe next to this program.");
 
     const fs::path folder = fs::path(clip).replace_extension();
     if (!fs::create_directory(folder, error)) {
-        return stop(fs::exists(folder, error) ? "skipped, because the folder " + folder.filename().u8string() + " exists already." : "can't create a folder next to it.");
+        return stop(fs::exists(folder, error) ? "skipped, because the folder " + text(folder.filename()) + " exists already." : "can't create a folder next to it.");
     }
 
     std::atomic<size_t> next{0}, done{0}, damaged{0};
@@ -184,24 +81,25 @@ static bool convert(const fs::path &clip) {
     const size_t threads = std::min<size_t>(std::max(1u, std::thread::hardware_concurrency()), frames.size());
     for (size_t i = 0; i < threads; i++) workers.emplace_back(work);
     for (auto &worker : workers) worker.join();
-    for (size_t from = 0; coded && from < frames.size(); from += group) fs::remove("~" + std::to_string(from) + ".apv", error);
     fs::current_path(before); // Windows can't remove the folder it is in
     puts("");
 
     fs::path target = folder / folder.filename();
-    const Sound sound = contents.sound.at == 0 ? Sound::NONE : saveSound(file, contents.sound, target += ".wav");
+    const Part sound = savePart(file, contents.sound, target += ".wav"), motion = savePart(file, contents.motion, fs::path(target).replace_extension(".gcsv"));
     if (done == 0) {
         fs::remove(target, error);
+        fs::remove(target.replace_extension(".gcsv"), error);
         fs::remove(folder, error);
     }
-    if (done + damaged < frames.size() || sound == Sound::NOT_SAVED) {
+    if (done + damaged < frames.size() || sound == Part::NOT_SAVED || motion == Part::NOT_SAVED) {
         return stop("could not be saved completely. Is the disk full? Delete the folder before the next try.");
     }
     if (!contents.complete) stop("the recording was cut off, or the file wasn't copied completely. This is everything up to there.");
     if (damaged) stop(std::to_string(damaged) + " damaged frames were left out.");
-    if (sound == Sound::DAMAGED) stop("a part of the sound is damaged.");
-    if (sound == Sound::NONE) stop("there is no sound in the file." + std::string(contents.complete ? "" : " It may still be on the phone, in Android/data/com.ultracam/files."));
-    return contents.complete && done == frames.size() && sound != Sound::DAMAGED;
+    if (sound == Part::DAMAGED) stop("a part of the sound is damaged.");
+    if (motion == Part::DAMAGED) stop("the motion data is damaged.");
+    if (sound == Part::NONE) stop("there is no sound in the file." + std::string(contents.complete ? "" : " It may still be on the phone, in Android/data/com.ultracam/files."));
+    return contents.complete && done == frames.size() && sound != Part::DAMAGED && motion != Part::DAMAGED;
 }
 
 static int run(const std::vector<fs::path> &clips) {
@@ -211,7 +109,7 @@ static int run(const std::vector<fs::path> &clips) {
         try {
             good &= convert(fs::absolute(clip));
         } catch (const std::exception &e) {
-            printf("%s: %s\n", clip.filename().u8string().c_str(), e.what());
+            printf("%s: %s\n", text(clip.filename()).c_str(), e.what());
             good = false;
         }
     }

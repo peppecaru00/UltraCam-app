@@ -68,7 +68,9 @@ This is about **video**. UltraCam doesn't take photos.
 - **Frame rates:** 24, 25, 30, 50 and 60 fps, and 120 fps on the 23 and 69 mm lenses. The heaviest formats stop at lower rates.
 - **Curves:** O-Log2, LogC3 or Rec.709 for every 10-bit format.
 
-**UCRAW** is UltraCam's own RAW format: one file with picture, sound and metadata. Lossless clips take roughly 30 to 70 % of the space of CinemaDNG. They play on the phone and turn into CinemaDNG there or on a computer.
+**UCRAW** is UltraCam's own RAW format: one file with picture, sound and metadata. Lossless clips take roughly 30 to 70 % of the space of CinemaDNG. They play on the phone and turn into CinemaDNG there or on a computer. Dense packs them smaller again without losing anything, at up to 30 fps.
+
+UCRAW and CinemaDNG clips also save how the phone moved, as a `.gcsv` log for [Gyroflow](https://gyroflow.xyz), and how much noise each picture has.
 
 ### Image quality
 
@@ -121,7 +123,7 @@ Many players stutter on APV, can't open ProRes, and show log as a flat grey pict
 - Double tap to magnify and check focus, swipe to go to the next clip, drag the timeline to scrub
 
 **Organize**
-- All clips in one grid, sorted by day
+- All clips in one grid, each in its own shape, sorted by day
 - Hold to select several, then share, export or delete them together
 - Codec, curve, size, frame rate, length and file size for every clip
 
@@ -157,7 +159,7 @@ The interface is inspired by Apple's Liquid Glass and built from scratch for And
 - **Made for one phone.** It is tuned for the Find X9 Ultra, model CPH2841. Other phones get fewer features, and nothing is tested there.
 - **Heat matters.** The heaviest modes, such as 4K 60, 4K 120 and ProRes 4444, can drop frames, above all when the phone is hot.
 - **ProRes has no hardware support on this phone.** UltraCam encodes it on the graphics chip and the processor. It is an independent implementation, not certified by Apple.
-- **RAW clips stay raw.** They have no gyroscope stabilization or noise reduction.
+- **RAW clips stay raw.** They have no gyroscope stabilization or noise reduction. Both can be done later: the motion and the noise are saved with them.
 - **Zoom across lenses** in NORMAL is still in development.
 
 ## Install it
@@ -175,7 +177,16 @@ You need Android Studio with the SDK, NDK `28.2.13676358` and CMake `3.22.1`.
 
 The app needs Android 13 or newer on a 64-bit ARM phone. Clips are saved in `DCIM/UltraCam`.
 
-To turn UCRAW into CinemaDNG on a computer, use [`tools/ucraw2dng`](tools/ucraw2dng). Clips recorded as Fine or Small also need FFmpeg 8 or newer.
+## UCRAW on a Windows PC
+
+| Program | What it makes of a clip |
+|---|---|
+| [`tools/ucraw2mov`](tools/ucraw2mov), UCRAW converter | A log movie: O-Log2, LogC3, S-Log3, V-Log or DaVinci Intermediate, as ProRes, DNxHR, HEVC or H.264, with noise reduction if you like. Or a drive with the clips as CinemaDNG, which editors open without an export |
+| [`tools/ucraw2dng`](tools/ucraw2dng) | A CinemaDNG folder |
+
+Drop clips onto the `.exe`, or into the converter's window, which looks and works like the gallery of the app. It develops them with the same code as the phone and needs a graphics card with OpenCL and [FFmpeg](https://ffmpeg.org). Clips recorded as Fine or Small need FFmpeg 8 or newer in both programs.
+
+The drive needs [WinFsp](https://winfsp.dev). It can only be read, and lasts until the converter is closed. Tested in DaVinci Resolve 21.
 
 ## Under the hood
 
@@ -221,6 +232,8 @@ Long 4K 60 clips still lose frames as the phone heats up. A fair PRO comparison 
 ### Needs eyes and hands
 
 - ProRes 4444 clips of 40 seconds and more on a warm phone
+- Long UCRAW Dense clips on a warm phone: 5 seconds of open gate at 30 fps kept every picture
+- Motion logs in Gyroflow, which still needs a lens profile for each lens
 - Eye and head tracking on people who walk, turn away and cross paths
 - How steady each stabilizer level feels while walking, compared with the stock camera
 
@@ -242,6 +255,10 @@ Open an issue with an idea, a bug or a clip that went wrong, or send a pull requ
 ## License
 
 UltraCam's own code is under the [Mozilla Public License 2.0](LICENSE): use it, change it and build on it, but if you share it, your changes to these files stay open too. The head detection model is under the [MIT License](app/src/main/assets/heads.txt). Libraries, fonts and other third-party material keep their own licenses.
+
+**Thanks to [matthew777777](https://github.com/matthew777777) and [Cinematic RAW Studio](https://github.com/matthew777777/CinematicRAWStudio-Spec).** UCRAW Dense uses their [encoder](https://github.com/matthew777777/CinematicRAWStudio-Encoder) and [decoder](https://github.com/matthew777777/CinematicRAWStudio-Decoder), under the [Apache License 2.0](app/src/main/cpp/craw/LICENSE); [what we took and changed](app/src/main/cpp/craw/NOTICE). Saving the motion and the noise with RAW clips was their idea too, in code of our own.
+
+The converter's drive uses [WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos](https://github.com/winfsp/winfsp).
 
 ---
 

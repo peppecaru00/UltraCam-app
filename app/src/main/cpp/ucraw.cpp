@@ -15,9 +15,9 @@ static thread_local struct {
 } chunk;
 
 /** See packFrame(). Returns 0 or an errno value. */
-static jint pack(JNIEnv *env, jint number, jlong timeNs, jbyteArray header, ucraw::Frame frame, const uint8_t *src, size_t stride) {
+static jint pack(JNIEnv *env, jint number, jlong timeNs, jbyteArray header, ucraw::Frame frame, const uint8_t *src, size_t stride, jint pattern = 0) {
     frame.pixelsAt = uint32_t(env->GetArrayLength(header));
-    const size_t needed = ucraw::mostFrameBytes(frame) + (frame.compression ? stride : 0);
+    const size_t needed = ucraw::mostFrameBytes(frame) + (isApv(frame) ? stride : 0);
     if (chunk.room < needed) {
         chunk.data.reset(new (std::nothrow) uint8_t[needed]);
         chunk.room = chunk.data ? needed : 0;
@@ -28,18 +28,18 @@ static jint pack(JNIEnv *env, jint number, jlong timeNs, jbyteArray header, ucra
         env->ExceptionClear();
         return ENOMEM;
     }
-    chunk.bytes = ucraw::packFrame(chunk.data.get(), uint32_t(number), timeNs, frame, reinterpret_cast<const uint8_t *>(headerBytes), src, stride);
+    chunk.bytes = ucraw::packFrame(chunk.data.get(), uint32_t(number), timeNs, frame, reinterpret_cast<const uint8_t *>(headerBytes), src, stride, pattern);
     env->ReleaseByteArrayElements(header, headerBytes, JNI_ABORT);
     return 0;
 }
 
-/** Leaves a frame in this thread's memory for append(). Without [pixels] it repeats the picture of the one before. */
+/** Leaves a frame in this thread's memory for append(). Without [pixels] it repeats the picture of the one before. Only DENSE needs the [pattern]. */
 extern "C" JNIEXPORT jint JNICALL
 Java_com_ultracam_raw_Ucraw_pack(JNIEnv *env, jobject, jint number, jlong timeNs, jbyteArray header, jobject pixels,
-                                 jint stride, jint width, jint top, jint height, jint bits) {
+                                 jint stride, jint width, jint top, jint height, jint bits, jint compression, jint pattern) {
     const uint8_t *src = pixels ? firstRow(env, pixels, stride, width, top, height, bits) : nullptr;
     if (pixels && !src) return EINVAL;
-    return pack(env, number, timeNs, header, {uint32_t(width), uint32_t(height), uint32_t(bits), 0, 0}, src, size_t(stride));
+    return pack(env, number, timeNs, header, {uint32_t(width), uint32_t(height), uint32_t(bits), 0, 0, uint16_t(compression)}, src, size_t(stride), pattern);
 }
 
 /** The same with a [picture] from the APV encoder, which goes from the buffer's position to its limit. */
@@ -67,6 +67,12 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_ultracam_raw_Ucraw_append(JNIEnv *, 
 
 extern "C" JNIEXPORT jlong JNICALL Java_com_ultracam_raw_Ucraw_appendSound(JNIEnv *, jobject, jint file, jint wav) {
     return ucraw::appendSound(file, wav);
+}
+
+extern "C" JNIEXPORT jlong JNICALL Java_com_ultracam_raw_Ucraw_appendMotion(JNIEnv *env, jobject, jint file, jbyteArray log) {
+    std::vector<jbyte> copy(size_t(env->GetArrayLength(log)));
+    env->GetByteArrayRegion(log, 0, jsize(copy.size()), copy.data());
+    return ucraw::appendSmall(file, "GCSV", copy.data(), copy.size());
 }
 
 extern "C" JNIEXPORT jlong JNICALL Java_com_ultracam_raw_Ucraw_appendIndex(JNIEnv *env, jobject, jint file, jlongArray places) {
@@ -107,7 +113,7 @@ constexpr jint DAMAGED = -1;
 
 }  // namespace
 
-/** Whether the clip is complete, where its sound starts and how long that is, then the place and the time of each frame. Throws IOException. */
+/** Whether the clip is complete, where its sound starts and how long that is, the same for how the phone moved, then the place and the time of each frame. Throws IOException. */
 extern "C" JNIEXPORT jlongArray JNICALL Java_com_ultracam_raw_Ucraw_open(JNIEnv *env, jobject, jint file) {
     Descriptor from{file};
     ucraw::Contents contents;
@@ -116,8 +122,8 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_com_ultracam_raw_Ucraw_open(JNIEnv 
         env->ThrowNew(env->FindClass("java/io/IOException"), (std::string("The file ") + problem).c_str());
         return nullptr;
     }
-    const ucraw::Place &sound = contents.sound;
-    std::vector<jlong> all{contents.complete, sound.at ? jlong(sound.at + sizeof sound.head) : 0, jlong(sound.head.bytes)};
+    std::vector<jlong> all{contents.complete};
+    for (const ucraw::Place &part : {contents.sound, contents.motion}) all.insert(all.end(), {part.at ? jlong(part.at + sizeof part.head) : 0, jlong(part.head.bytes)});
     for (const ucraw::Place &frame : contents.frames) all.insert(all.end(), {jlong(frame.at), frame.head.timeNs});
     const auto result = env->NewLongArray(jsize(all.size()));
     if (result) env->SetLongArrayRegion(result, 0, jsize(all.size()), all.data());
@@ -147,7 +153,7 @@ Java_com_ultracam_raw_Ucraw_read(JNIEnv *env, jobject, jint file, jlongArray pla
     const ucraw::Frame &f = loaded.frame;
     if (int64_t(f.width) != width || int64_t(f.height) != height) return DAMAGED;
     if (!to || stride < width * 2 || int64_t(stride) * (height - 1) + width * 2 > env->GetDirectBufferCapacity(pixels)) return EINVAL;
-    const bool good = ucraw::unpackPicture(loaded.picture, loaded.pictureBytes, f.width, f.height, int(f.bits), [&](const uint16_t *row) {
+    const bool good = ucraw::unpack(loaded, [&](const uint16_t *row) {
         memcpy(to, row, size_t(width) * 2);
         to += stride;
     });

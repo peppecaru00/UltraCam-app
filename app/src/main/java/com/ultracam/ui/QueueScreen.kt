@@ -9,11 +9,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Icon
@@ -101,7 +105,8 @@ private fun Export(task: ExportTask, pictures: Pictures, exports: Exports, modif
 ) {
     var details by remember(task.clip) { mutableStateOf(pictures[task.clip]) }
     LaunchedEffect(task.clip) { details = pictures.load(task.clip) }
-    Box(Modifier.size(96.dp, 54.dp).then(if (GLASS) Modifier.clip(Squircle(10.dp)) else Modifier).background(Faint.copy(alpha = 0.12f))) {
+    // As wide as all others, or as high when it stands.
+    Box(Modifier.width(96.dp).heightIn(max = 96.dp).wrapContentSize().aspectRatio(pictures.shape(task.clip)).then(if (GLASS) Modifier.clip(Squircle(10.dp)) else Modifier).background(Faint.copy(alpha = 0.12f))) {
         Shown(details?.picture != null, Modifier.fillMaxSize(), soft = false) {
             details?.picture?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         }

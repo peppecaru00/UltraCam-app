@@ -7,9 +7,13 @@ import shutil
 import struct
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from apv import codes, encode  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
@@ -50,35 +54,44 @@ def content(folder):
 
 shutil.rmtree(WORK, ignore_errors=True)
 WORK.mkdir(parents=True)
-FLAGS = ["-std=c++17", "-O3", "-Wall", "-Wextra", "-Werror", "-static", "-I", ROOT / "app" / "src" / "main" / "cpp"]
-TEST, CONVERTER = WORK / "ucraw_test.exe", WORK / "ucraw2dng.exe"
-run(GXX, *FLAGS, HERE / "ucraw_test.cpp", "-o", TEST)
-run(GXX, *FLAGS, "-municode", ROOT / "tools" / "ucraw2dng" / "ucraw2dng.cpp", "-o", CONVERTER)
+CPP = ROOT / "app" / "src" / "main" / "cpp"
+FLAGS = ["-std=c++20", "-O3", "-Wall", "-Wextra", "-Werror", "-static", "-I", CPP]
+DENSE = [WORK / "encoder.o", WORK / "decoder.o"]
+TEST, CONVERTER, FOLDER = WORK / "ucraw_test.exe", WORK / "ucraw2dng.exe", WORK / "folder_test.exe"
+with ThreadPoolExecutor() as pool:
+    list(pool.map(lambda made, source: run(GXX, *FLAGS, "-c", CPP / "craw" / source, "-o", made), DENSE, ("DenseEncoder.cpp", "DenseDecoder.cpp")))
+    list(pool.map(lambda command: run(GXX, *FLAGS, *command), (
+        (HERE / "ucraw_test.cpp", *DENSE, "-o", TEST),
+        ("-municode", ROOT / "tools" / "ucraw2dng" / "ucraw2dng.cpp", *DENSE, "-o", CONVERTER),
+        ("-municode", HERE / "folder_test.cpp", *DENSE, "-o", FOLDER),
+    )))
 print(run(TEST))
 
 wav = WORK / "sound.wav"
 wav.write_bytes(b"RIFF" + random.Random(1).randbytes(2_500_001))
+MOTION = "GYROFLOW IMU LOG, as long as it likes"
 small = [make_dng(f"small_{bits}.dng", 100, 42, bits) for bits in (10, 12, 14)]
 large = [make_dng("wide.dng", 4096, 300, 12), *SAMPLES]
 
 
-def record(name, pictures):
+def record(name, pictures, compression=0):
     """The clip, and the files the CinemaDNG recording would have made."""
     (WORK / "expected").mkdir()
     clip = WORK / "clip.ucraw"
-    run(TEST, "clip", clip, WORK / "expected" / "x", wav, *pictures)
-    expected = {name + key[1:]: value for key, value in content(WORK / "expected").items()} | {name + ".wav": wav.read_bytes()}
+    run(TEST, "clip", clip, WORK / "expected" / "x", wav, MOTION, compression, *pictures)
+    expected = {name + key[1:]: value for key, value in content(WORK / "expected").items()} | {name + ".wav": wav.read_bytes(), name + ".gcsv": MOTION.encode()}
     shutil.rmtree(WORK / "expected")
     return clip.rename(WORK / f"{name}.ucraw"), expected
 
 
 # A name that needs Unicode, and a point that is not the start of the extension.
-for name, pictures in (("Клип ü 日本 1.5", small), ("large", large)):
-    clip, expected = record(name, pictures)
+for name, pictures, compression in (("Клип ü 日本 1.5", small, 0), ("large", large, 0), ("dense", small, 3), ("large dense", large, 3)):
+    clip, expected = record(name, pictures, compression)
     print(run(CONVERTER, clip).splitlines()[-1])
     assert content(WORK / name) == expected, "the converter made other files than the app"
     said = run(CONVERTER, clip, codes=(1,))
     assert "exists already" in said and content(WORK / name) == expected
+    print("read as a folder:", run(FOLDER, clip, WORK / name))
 print("the converter makes exactly the files that writeDng makes")
 
 data = (WORK / "Клип ü 日本 1.5.ucraw").read_bytes()
@@ -121,34 +134,19 @@ for turn in range(300):
     said, made = convert_changed(bytes(changed))
     if bytes(changed) != data:
         for key, value in made.items():
-            assert value == expected.get(key) or key.endswith(".wav") and "sound is damaged" in said, (turn, key, said)
+            assert value == expected.get(key) or key.endswith(".wav") and "sound is damaged" in said or key.endswith(".gcsv") and "motion data is damaged" in said, (turn, key, said)
         missing = sum(k not in made for k in expected)
         assert missing == 0 or len(said.splitlines()) > 1 or not made, (turn, said)
         lost += missing
+        if made and turn % 10 == 0:
+            run(FOLDER, WORK / "changed.ucraw", WORK / "changed")
 print(f"300 damaged files: no crash, no wrong frame, {lost} of {300 * len(expected)} files lost")
 
-
-
-def codes(raw, bits):
-    """The noise curve of ucraw.h."""
-    light = raw / 2 ** (bits - 10) - 64
-    return np.rint((np.sign(light) * (np.sqrt(np.abs(light) + 1) - 1) + 65 ** 0.5 - 1) * 1023 / (29 + 65 ** 0.5)).clip(0, 1023).astype("<u2")
 
 
 def values(code, bits):
     root = code * (29 + 65 ** 0.5) / 1023 - (65 ** 0.5 - 1)
     return np.floor((np.sign(root) * ((np.abs(root) + 1) ** 2 - 1) + 64) * 2 ** (bits - 10) + 0.5).clip(0, 2 ** bits - 1).astype(int)
-
-
-def spread(raw, green):
-    """The layout of ucraw.h's Coded: brightness, first and second colour."""
-    height, width = raw.shape
-    luma, others = np.empty((2, height, width // 2), "<u2")
-    for y in range(height):
-        luma[y], others[y] = raw[y, (y + green) % 2::2], raw[y, (y + green + 1) % 2::2]
-    down, right = -(height // 2) % 16, -(width // 2) % 16
-    colours = [np.vstack([np.pad(half, ((0, down), (0, right // 2)), "edge") for half in np.hsplit(others[y::2], 2)]) for y in (0, 1)]
-    return [np.pad(luma, ((0, 2 * down), (0, right)), "edge"), *colours]
 
 
 def gather(picture, width, height, green):
@@ -172,11 +170,7 @@ else:
         pictures = [((x * 5 + y * 3 + np.random.default_rng(i).integers(0, 9, x.shape)) % (900 - 90 * i) + 60) << (bits - 10) for i in range(10)] * 5
         like, coded, decoded = make_dng("like.dng", width, height, bits), [], []
         for i, raw in enumerate(pictures[:10]):
-            planes = spread(codes(raw, bits), green)
-            (WORK / "picture.yuv").write_bytes(b"".join(p.tobytes() for p in planes))
-            coded.append(WORK / f"picture{i}.apv")
-            size = f"{planes[0].shape[1]}x{planes[0].shape[0]}"
-            run("ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv422p10le", "-s", size, "-i", WORK / "picture.yuv", "-c:v", "liboapv", "-qp", 6, "-f", "apv", coded[-1])
+            coded.append(encode(raw, bits, green, WORK / f"picture{i}.apv"))
             run("ffmpeg", "-v", "error", "-y", "-i", coded[-1], "-f", "rawvideo", "-pix_fmt", "yuv422p10le", WORK / "picture.yuv")
             decoded.append(gather(np.fromfile(WORK / "picture.yuv", "<u2"), width, height, green))
         clip = WORK / f"apv {bits} & 100%PATH%.ucraw"
@@ -196,6 +190,7 @@ else:
         clip = WORK / f"damaged apv {bits}.ucraw"
         clip.write_bytes(damaged)
         said = run(CONVERTER, clip, codes=(1,))
+        assert "has to be converted" in run(FOLDER, clip, WORK, codes=(2,))
         assert "damaged" in said and content(clip.with_suffix("")).items() <= {k.replace("apv", "damaged apv", 1).replace(" & 100%PATH%", ""): v for k, v in made.items()}.items(), said
         assert run_without_ffmpeg(clip.rename(WORK / f"none {bits}.ucraw"))
     print("clips of APV pictures give the pixels that ffmpeg decodes, in the right places")

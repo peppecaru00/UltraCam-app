@@ -1,6 +1,6 @@
 // Test and benchmark for ucraw.h, on the PC run by check_ucraw.py.
 //   ucraw_test                                  packs and unpacks all kinds of pictures, whole and damaged
-//   ucraw_test clip out.ucraw folder sound.wav picture...  writes a clip like the app does, and the DNG files it stands for
+//   ucraw_test clip out.ucraw folder sound.wav motion.gcsv compression picture...  writes a clip like the app does, and the DNG files it stands for
 //   ucraw_test coded out.ucraw picture firstGreen apv...   writes a clip of APV pictures with the header of a picture
 //   ucraw_test bench threads out.ucraw picture...          measures speeds; an empty out.ucraw leaves out the writing
 // A picture is an uncompressed DNG file from the app.
@@ -90,17 +90,67 @@ static int fail(const char *what, const Picture &p, const char *content) {
     return 1;
 }
 
+static constexpr struct { const char *name; uint16_t (*pixel)(size_t x, size_t y, int bits); } contents[] = {
+    {"black", [](size_t, size_t, int) { return uint16_t(0); }},
+    {"white", [](size_t, size_t, int bits) { return uint16_t((1 << bits) - 1); }},
+    {"noise", [](size_t, size_t, int bits) { return uint16_t(randomBits(bits)); }},
+    {"quiet noise", [](size_t, size_t, int) { return uint16_t(256 + randomBits(4)); }},
+    {"extremes", [](size_t, size_t, int bits) { return uint16_t(randomBits(1) * ((1u << bits) - 1)); }},
+    {"single bright pixels", [](size_t, size_t, int bits) { return uint16_t(randomBits(8) ? 64 : (1 << bits) - 1); }},
+    {"checkerboard", [](size_t x, size_t y, int bits) { return uint16_t((x / 2 + y / 2) % 2 * ((1u << bits) - 1)); }},
+    {"ramp", [](size_t x, size_t y, int bits) { return uint16_t((x * 7 + y * 131) & ((1u << bits) - 1)); }},
+};
+
+static ucraw::Frame frameOf(const Picture &p, int compression = 0) {
+    return {uint32_t(p.width), uint32_t(p.height), uint32_t(p.bits), 0, uint32_t(p.header.size()), uint16_t(compression)};
+}
+
+/** The same for ucraw::DENSE, with every pattern, sizes around those of its tiles, and nothing it may touch behind the packed picture. */
+static int checkDense() {
+    size_t pictures = 0, damaged = 0, noticed = 0;
+    double packed[3][2] = {};
+    for (int bits = 10; bits <= 14; bits += 2) {
+        for (size_t width : {4, 12, 20, 100, 256, 260, 512, 4080}) {
+            for (size_t height : {2, 10, 256, 270}) {
+                if (width > 512 && height > 10) continue;
+                for (const auto &content : contents) {
+                    const int pattern = int(pictures % 4);
+                    Picture p(width, height, bits, 6);
+                    for (size_t i = 0; i < p.pixels.size(); i++) p.pixels[i] = content.pixel(i % width, i / width, bits);
+                    p.fillCamera();
+                    const ucraw::Frame f = frameOf(p, ucraw::DENSE);
+                    const size_t used = p.stride * (height - 1) + p.stride - 6;
+                    Edge source(used), out(ucraw::mostDenseBytes(f));
+                    memcpy(source.data, p.camera.data(), used);
+                    const size_t bytes = ucraw::packDense(source.data, p.stride, f, pattern, out.data);
+                    Edge exact(bytes), back(p.pixels.size() * 2);
+                    memcpy(exact.data, out.data, bytes);
+                    if (!ucraw::unpackDense(exact.data, bytes, f, reinterpret_cast<uint16_t *>(back.data)) || memcmp(back.data, p.pixels.data(), p.pixels.size() * 2)) return fail("dense round trip", p, content.name);
+                    pictures++;
+                    if (content.name[0] == 'q') {
+                        std::vector<uint8_t> plain(ucraw::mostPictureBytes(width, height, bits) + ucraw::SLACK);
+                        packed[bits / 2 - 5][0] += double(bytes), packed[bits / 2 - 5][1] += double(ucraw::packPicture(p.camera.data(), p.stride, width, height, bits, plain.data()));
+                    }
+                    for (int i = 0; i < 20; i++) {
+                        const size_t left = i % 2 ? bytes : bytes * randomBits(16) / 65536;
+                        Edge bad(left);
+                        memcpy(bad.data, exact.data, left);
+                        if (i % 2) for (unsigned n = 0; n <= randomBits(3); n++) bad.data[randomBits(20) % (i % 4 == 1 ? std::min<size_t>(bytes, 60) : bytes)] = uint8_t(randomBits(8));
+                        const bool good = ucraw::unpackDense(bad.data, left, f, reinterpret_cast<uint16_t *>(back.data));
+                        if (left < bytes && good) return fail("dense damage", p, content.name);
+                        damaged++;
+                        noticed += !good;
+                    }
+                }
+            }
+        }
+    }
+    printf("%zu dense pictures come back the same; %zu of %zu damaged ones don't look like pictures; quiet noise takes %.0f, %.0f and %.0f %% of the other way\n", pictures, noticed, damaged,
+           100 * packed[0][0] / packed[0][1], 100 * packed[1][0] / packed[1][1], 100 * packed[2][0] / packed[2][1]);
+    return 0;
+}
+
 static int checkPictures() {
-    const struct { const char *name; uint16_t (*pixel)(size_t x, size_t y, int bits); } contents[] = {
-        {"black", [](size_t, size_t, int) { return uint16_t(0); }},
-        {"white", [](size_t, size_t, int bits) { return uint16_t((1 << bits) - 1); }},
-        {"noise", [](size_t, size_t, int bits) { return uint16_t(randomBits(bits)); }},
-        {"quiet noise", [](size_t, size_t, int) { return uint16_t(256 + randomBits(4)); }},
-        {"extremes", [](size_t, size_t, int bits) { return uint16_t(randomBits(1) * ((1u << bits) - 1)); }},
-        {"single bright pixels", [](size_t, size_t, int bits) { return uint16_t(randomBits(8) ? 64 : (1 << bits) - 1); }},
-        {"checkerboard", [](size_t x, size_t y, int bits) { return uint16_t((x / 2 + y / 2) % 2 * ((1u << bits) - 1)); }},
-        {"ramp", [](size_t x, size_t y, int bits) { return uint16_t((x * 7 + y * 131) & ((1u << bits) - 1)); }},
-    };
     size_t pictures = 0, damaged = 0, noticed = 0;
     for (int bits = 10; bits <= 14; bits += 2) {
         for (size_t width : {4, 12, 16, 20, 100, 128, 4080, 4096}) {
@@ -187,17 +237,13 @@ static Picture readDng(const char *path) {
     return p;
 }
 
-static ucraw::Frame frameOf(const Picture &p) {
-    return {uint32_t(p.width), uint32_t(p.height), uint32_t(p.bits), 0, uint32_t(p.header.size())};
-}
-
 static int64_t checked(int64_t place) {
     if (place < 0) printf("FAIL: writing: %s\n", strerror(int(-place))), exit(1);
     return place;
 }
 
 /** Every picture is followed by a repeated one, like after a lost frame. */
-static int writeClip(const char *path, const std::string &folder, const char *sound, const std::vector<Picture> &pictures) {
+static int writeClip(const char *path, const std::string &folder, const char *sound, const std::string &motion, int compression, const std::vector<Picture> &pictures) {
     const int fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_BINARY, 0660), wav = open(sound, O_RDONLY | O_BINARY);
     if (fd < 0 || wav < 0) return perror("open"), 1;
     const ucraw::FileStart start;
@@ -205,11 +251,12 @@ static int writeClip(const char *path, const std::string &folder, const char *so
     std::vector<int64_t> places;
     uint32_t number = 0;
     for (const Picture &p : pictures) {
-        std::vector<uint8_t> chunk(ucraw::mostFrameBytes(frameOf(p))), dng(p.header.size() + p.pixels.size() * size_t(p.bits) / 8);
+        const ucraw::Frame f = frameOf(p, compression);
+        std::vector<uint8_t> chunk(ucraw::mostFrameBytes(f)), dng(p.header.size() + p.pixels.size() * size_t(p.bits) / 8);
         for (int copy = 0; copy < 2; copy++, number++) {
             std::vector<uint8_t> header = p.header;
             header[header.size() / 2 - 1] = uint8_t(number + 1);  // something that differs, like the time code
-            const size_t bytes = ucraw::packFrame(chunk.data(), number, number * 16'666'667LL, frameOf(p), header.data(), copy ? nullptr : p.camera.data(), p.stride);
+            const size_t bytes = ucraw::packFrame(chunk.data(), number, number * 16'666'667LL, f, header.data(), copy ? nullptr : p.camera.data(), p.stride, 3);
             places.push_back(checked(ucraw::append(fd, chunk.data(), bytes)));
             char name[16];
             snprintf(name, sizeof name, "_%06u.dng", number);
@@ -217,6 +264,7 @@ static int writeClip(const char *path, const std::string &folder, const char *so
             if (const int error = writeDng((folder + name).c_str(), dng.data(), header.size(), p.camera.data(), p.stride, p.width, p.height, p.bits)) return printf("FAIL: %s\n", strerror(error)), 1;
         }
     }
+    places.push_back(checked(ucraw::appendSmall(fd, "GCSV", motion.data(), motion.size())));
     places.push_back(checked(ucraw::appendSound(fd, wav)));
     checked(ucraw::appendIndex(fd, places.data(), places.size()));
     close(wav);
@@ -301,14 +349,14 @@ static int bench(int threads, const char *path, const std::vector<Picture> &pict
 }
 
 int main(int argc, char **argv) {
-    if (argc == 1) return checkPictures();
+    if (argc == 1) return checkPictures() || checkDense();
     const std::string mode = argv[1];
     if (mode == "coded" && argc > 5) return writeCoded(argv[2], readDng(argv[3]), atoi(argv[4]), argv + 5, argc - 5);
     std::vector<Picture> pictures;
-    const int from = mode == "clip" ? 5 : 4;
+    const int from = mode == "clip" ? 7 : 4;
     for (int i = from; i < argc; i++) pictures.push_back(readDng(argv[i]));
     if (pictures.empty()) return 2;
-    if (mode == "clip") return writeClip(argv[2], argv[3], argv[4], pictures);
+    if (mode == "clip") return writeClip(argv[2], argv[3], argv[4], argv[5], atoi(argv[6]), pictures);
     for (const Picture &p : pictures) {
         std::vector<uint8_t> packed(ucraw::mostPictureBytes(p.width, p.height, p.bits) + ucraw::SLACK);
         const size_t bytes = ucraw::packPicture(p.camera.data(), p.stride, p.width, p.height, p.bits, packed.data());

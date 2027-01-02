@@ -1,7 +1,9 @@
 package com.ultracam.ui
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -16,9 +18,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -34,6 +39,8 @@ import androidx.compose.ui.unit.dp
 import com.ultracam.CameraState
 import com.ultracam.Phase
 import com.ultracam.R
+import com.ultracam.ui.glass.swelling
+import com.ultracam.ui.glass.swells
 
 const val LOW_STORAGE_SECONDS = 120L
 val plate = if (GLASS) Squircle(16.dp) else RoundedCornerShape(3.dp)
@@ -136,17 +143,30 @@ private fun BoxScope.Failure(text: String, onRetry: () -> Unit) = Column(
 }
 
 @Composable
-fun PlateButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) = Box(
-    modifier
-        .heightIn(min = KEY_SIZE)
-        .clip(if (GLASS) PILL else plate)
-        .background(Engraved)
-        .clickable(role = Role.Button, onClick = onClick)
-        .padding(horizontal = Space.xl, vertical = Space.m),
-    Alignment.Center,
-) {
-    Text(text, color = Body, style = Type.value)
+fun PlateButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val touches = remember { MutableInteractionSource() }
+    val touched = touches.swelling()
+    Box(
+        modifier
+            .heightIn(min = KEY_SIZE)
+            .then(if (GLASS) Modifier.swells(touched) else Modifier)
+            .clip(if (GLASS) PILL else plate)
+            .background(Engraved)
+            // Light in it would not be seen on white.
+            .clickable(touches, if (GLASS) null else LocalIndication.current, role = Role.Button, onClick = onClick)
+            .padding(horizontal = Space.xl, vertical = Space.m),
+        Alignment.Center,
+    ) {
+        Text(text, color = Body, style = Type.value)
+    }
 }
+
+/** One of the equal answers to a question on glass. */
+@Composable
+internal fun GreyKey(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) = Box(
+    modifier.heightIn(min = 52.dp).clickable(role = Role.Button, onClick = onClick).drawBehind { drawPath(squircle(size.toRect(), size.height / 2), Color.White, 0.13f) }.padding(horizontal = Space.m, vertical = Space.s),
+    Alignment.Center,
+) { Text(text, style = Type.value, textAlign = TextAlign.Center) }
 
 @Composable
 fun TextKey(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) = Box(

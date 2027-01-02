@@ -14,7 +14,12 @@ import kotlinx.coroutines.flow.StateFlow
 enum class Codec { H264, HEVC8, HEVC10, APV, PRORES_LT, PRORES, PRORES_HQ, PRORES_4444, PRORES_RAW, RAW, UCRAW }
 
 /** How a UCRAW clip is made smaller. All but LOSSLESS use the phone's APV encoder. In the order they are numbered in the files. */
-enum class RawCompression { LOSSLESS, FINE, SMALL }
+enum class RawCompression {
+    LOSSLESS, FINE, SMALL, DENSE;
+
+    /** Every pixel comes back as it was; [DENSE] takes longer for a smaller file. */
+    val exact get() = this == LOSSLESS || this == DENSE
+}
 
 /**
  * OPTICAL moves the lens. The levels after it move and straighten the picture, by the gyroscope and, with a long lens, what that leaves over. The

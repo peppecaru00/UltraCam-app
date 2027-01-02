@@ -73,6 +73,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -279,7 +280,8 @@ fun GlassScreen(
     var heldTop by remember { mutableStateOf<Dp?>(null) }
     // Nothing stands under or shines through what is open, also while that shrinks back into its key.
     // Each key has a glass of its own, so that a menu never comes out of the key that another one is still going back into.
-    val sheets = remember { listOf(formatKey, controlsKey, valuesKey).map(::SheetGlass) }
+    val density = LocalDensity.current
+    val sheets = remember(density) { listOf(formatKey, controlsKey, valuesKey).map { SheetGlass(it, density) } }
     SideEffect { sheets.last().leaves = settings?.pro != true }
     val covered by remember { derivedStateOf { sheets.any { it.covers } } }
     val clear = open == Sheet.NONE && !covered
@@ -333,7 +335,7 @@ fun GlassScreen(
                 }
 
                 if (settings != null && caps != null) {
-                    Shown(around, Modifier.offset { IntOffset(0, keysAt.value.roundToPx()) }.onGloballyPositioned { keysWere = keysAt.value }) {
+                    Shown(around, Modifier.offset { IntOffset(0, keysAt.value.roundToPx()) }.onGloballyPositioned { keysWere = keysAt.value }, comes = Motion.away()) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = EDGE), Arrangement.spacedBy(APART), Alignment.Top) {
                             Box(Modifier.weight(1f)) {
                                 FormatKey(settings, caps, state.secondsLeft.takeIf { recording }, ready, rotation, formatKey) { show(Sheet.FORMAT, formatKey) }
@@ -342,7 +344,7 @@ fun GlassScreen(
                         }
                     }
                     val zoom = state.zoom
-                    Shown((!recording || zoom != null) && around && lensesFit, Modifier.align(Alignment.BottomCenter).padding(bottom = LENSES_BOTTOM), leaves = if (settings.pro) Motion.gentle() else Motion.away()) {
+                    Shown((!recording || zoom != null) && around && lensesFit, Modifier.align(Alignment.BottomCenter).padding(bottom = LENSES_BOTTOM), leaves = if (settings.pro && open == Sheet.NONE) Motion.gentle() else Motion.away()) {
                         val lenses = if (recording && zoom != null) zoom.lenses else state.lenses.filter { it.front == settings.lens.front }
                         // By the number, because the camera only changes the lens once nobody can see it.
                         val selected = zoom?.run { this.lenses.lastOrNull { it.equivalentMm <= mm + 0.5f } } ?: settings.lens
@@ -358,7 +360,7 @@ fun GlassScreen(
                     }
                 }
                 if (settings != null && caps != null) Shown(
-                    settings.pro && clear, Modifier.align(Alignment.BottomCenter).padding(start = EDGE, end = EDGE, bottom = VALUES_BOTTOM).then(sinking),
+                    settings.pro && clear, Modifier.align(Alignment.BottomCenter).padding(start = EDGE, end = EDGE, bottom = VALUES_BOTTOM).then(sinking), comes = Motion.away(),
                 ) {
                     // NORMAL has fewer of them, but they go all at once.
                     val last = remember { arrayOf(settings to caps) }
@@ -504,10 +506,7 @@ internal fun GlassKey(name: String, onClick: () -> Unit, modifier: Modifier = Mo
             .heightIn(min = KEY_SIZE)
             .padding(vertical = KEY_MARGIN)
             .glass(touched = touched, flat = true, door = door)
-            .graphicsLayer {
-                scaleX = 1 + 0.04f * touched.value
-                scaleY = scaleX
-            }
+            .swells(touched)
             .padding(horizontal = 13.dp, vertical = above),
         Alignment.Center,
         content = content,
@@ -576,11 +575,12 @@ private fun CornerKeys(
     settings: CameraSettings, angle: State<Float>, enabled: Boolean, update: ((CameraSettings) -> CameraSettings) -> Unit, door: Door, onControls: () -> Unit,
 ) {
     val touches = remember { MutableInteractionSource() }
+    val touched = touches.swelling()
     Box {
         // Alone, the way to everything else is round.
         val aside = animateDpAsState(if (settings.pro) (-3).dp else KEY_MARGIN, Motion.snappy(), label = "aside")
-        Spacer(Modifier.matchParentSize().padding(start = if (settings.pro) 0.dp else KEY_MARGIN * 2, top = KEY_MARGIN, bottom = KEY_MARGIN).glass(touched = touches.swelling(), flat = true, door = door))
-        Row {
+        Spacer(Modifier.matchParentSize().padding(start = if (settings.pro) 0.dp else KEY_MARGIN * 2, top = KEY_MARGIN, bottom = KEY_MARGIN).glass(touched = touched, flat = true, door = door))
+        Row(Modifier.swells(touched).face(door)) {
             val on = Aid.FALSE_COLOUR in settings.aids
             val name = stringResource(R.string.false_colour)
             val value = stringResource(if (on) R.string.on else R.string.off)
@@ -752,7 +752,7 @@ private fun Shutter(phase: Phase, onClick: () -> Unit) {
                 contentDescription = name
                 stateDescription = stateName
             }
-            .glass()
+            .glass(touched = touched)
             .drawBehind {
                 // A disc that becomes a rounded square and gives way under the finger.
                 val side = (69 - 37 * stop.value).dp.toPx() * (1 - 0.1f * touched.value)
@@ -782,10 +782,19 @@ private fun Bar(
             }
         }
     }
-    if (settings != null) Box(Modifier.align(Alignment.Center).glass(flat = true)) {
-        Swap(recording, at = Alignment.Center) { films ->
-            if (films) Meters(sound, angle)
-            else Modes(settings.pro, state.phase == Phase.READY) { pro -> update { it.copy(pro = pro) } }
+    if (settings != null) {
+        val drop = rememberDrop(if (settings.pro) 1 else 0, 2, 10.dp)
+        val lifted = remember(drop) { derivedStateOf { drop.lifted.coerceAtLeast(0f) } }
+        val held = remember { Held() }
+        // It swells as a whole with the drop that lies in it.
+        Box(Modifier.align(Alignment.Center).glass(touched = lifted, flat = true, held = held).graphicsLayer {
+            scaleX = swell(size, lifted.value)
+            scaleY = scaleX
+        }) {
+            Swap(recording, at = Alignment.Center) { films ->
+                if (films) Meters(sound, angle)
+                else Modes(settings.pro, state.phase == Phase.READY, drop, held) { pro -> update { it.copy(pro = pro) } }
+            }
         }
     }
     val other = settings?.let { closestLens(state.lenses, 24, front = !it.lens.front) }?.takeIf { it.front != settings.lens.front }
@@ -803,14 +812,11 @@ private fun Bar(
 }
 
 @Composable
-internal fun Round(name: String, enabled: Boolean, onClick: () -> Unit, content: @Composable BoxScope.() -> Unit) {
+internal fun Round(name: String, enabled: Boolean, onClick: () -> Unit, door: Door? = null, content: @Composable BoxScope.() -> Unit) {
     val touches = remember { MutableInteractionSource() }
     val touched = touches.swelling()
     Box(
-        Modifier.size(BAR).clickable(touches, null, enabled, role = Role.Button, onClick = onClick).semantics { contentDescription = name }.glass(touched = touched, flat = true).graphicsLayer {
-            scaleX = 1 + 0.08f * touched.value
-            scaleY = scaleX
-        },
+        Modifier.size(BAR).clickable(touches, null, enabled, role = Role.Button, onClick = onClick).semantics { contentDescription = name }.glass(touched = touched, flat = true, door = door).swells(touched, 0.08f),
         Alignment.Center, content = content,
     )
 }
@@ -883,16 +889,27 @@ private val METER = listOf(Triple(0f, 0.75f, Color(0xFF34C759)), Triple(0.75f, 0
 
 /** With NORMAL the camera decides and clips play everywhere. With PRO everything can be set. It stays as it is when the phone is turned. */
 @Composable
-private fun Modes(pro: Boolean, enabled: Boolean, onPro: (Boolean) -> Unit) {
+private fun Modes(pro: Boolean, enabled: Boolean, drop: Drop, bar: Held, onPro: (Boolean) -> Unit) {
     val haptics = LocalHapticFeedback.current
     // On a screen of 360 dp this leaves 16 dp to the round keys.
     val cell = DpSize(100.dp, BAR)
     val touches = remember { MutableInteractionSource() }
-    val drop = rememberDrop(if (pro) 1 else 0, 2, 9.dp)
-    val there = LocalThere.current
-    // At rest it lies in the bar as glass, and lifted it is larger than that.
-    GlassPane(remember(drop, there) { Pane(100.dp, { 0.5f * drop.lifted }, { there.value * (2 * drop.lifted).coerceIn(0f, 1f) }, where = drop::window) })
-    Row(Modifier.drop(drop, { enabled }, { onPro(it == 1) }, atOnce = true, body = false) { place, rests -> thumb(place, rests) }) {
+    val glass = LocalGlass.current
+    val density = LocalDensity.current
+    Row(
+        Modifier.drop(
+            drop, { enabled }, { onPro(it == 1) }, atOnce = true,
+            scene = {
+                // The row is drawn larger while it is touched, but what is below it is not. By the density from outside: that of a recording asks itself for it without end.
+                scale(1 / density.swell(size, drop.lifted.coerceAtLeast(0f))) {
+                    translate(-drop.corner.x, -drop.corner.y) {
+                        translate(glass.picture.left, glass.picture.top) { drawLayer(glass.behind) }
+                        bar.pane?.again?.invoke(this)
+                    }
+                }
+            },
+        ) { place, rests -> thumb(place, rests) },
+    ) {
         for (mode in listOf(false, true)) Box(
             Modifier.onPlaced { drop.put(if (mode) 1 else 0, it, 3.dp) }.size(cell).selectable(mode == pro, touches, null, enabled, Role.Tab) {
                 if (mode != pro) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)

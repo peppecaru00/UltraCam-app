@@ -4,7 +4,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.interaction.FocusInteraction
 import androidx.compose.foundation.interaction.InteractionSource
-import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -18,6 +17,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.unit.Density
@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.ultracam.ui.glass.Motion
+import com.ultracam.ui.glass.swell
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.ln
@@ -117,38 +118,33 @@ internal fun DrawScope.rim(place: Rect, corner: Float, alpha: Float = 1f) {
     drawPath(squircle(place.deflate(line / 2), corner - line / 2), light(0f to 0.42f, 0.4f * end to 0.16f, end to 0f), alpha, Stroke(line))
 }
 
-/** The piece of glass on the chosen mode. */
-internal fun DrawScope.thumb(place: Rect, alpha: Float) {
-    val corner = place.minDimension / 2
-    drawPath(squircle(place, corner), Color.White, 0.06f * alpha)
-    rim(place, corner, alpha)
-}
+/** On the chosen mode while nobody touches it: a dark hollow in the bar, as in those of iOS. */
+internal fun DrawScope.thumb(place: Rect, alpha: Float) = drawPath(squircle(place, place.minDimension / 2), Color.Black, 0.45f * alpha)
 
-/** What is touched glows in its own round shape. Android's highlight fills the whole rectangle around it. */
+/** What is touched swells and glows in its own round shape, as glass does. Android's highlight fills the whole rectangle around it. */
 internal object Glow : IndicationNodeFactory {
     override fun create(interactionSource: InteractionSource): DelegatableNode = Node(interactionSource)
     override fun equals(other: Any?) = other === this
     override fun hashCode() = 1
 
     private class Node(private val touches: InteractionSource) : Modifier.Node(), DrawModifierNode {
-        private val light = Animatable(0f)
+        private val touched = Animatable(0f)
+        private val focused = Animatable(0f)
 
         override fun onAttach() {
+            coroutineScope.launch { touches.swell(touched) }
             coroutineScope.launch {
-                touches.interactions.collect {
-                    val lit = when (it) {
-                        is PressInteraction.Press, is FocusInteraction.Focus -> 0.18f
-                        is PressInteraction.Release, is PressInteraction.Cancel, is FocusInteraction.Unfocus -> 0f
-                        else -> return@collect
-                    }
-                    launch { light.animateTo(lit, if (lit > 0) Motion.touch() else Motion.smooth()) }
-                }
+                touches.interactions.collect { if (it is FocusInteraction) launch { focused.animateTo(if (it is FocusInteraction.Focus) 1f else 0f, Motion.smooth()) } }
             }
         }
 
         override fun ContentDrawScope.draw() {
-            if (light.value > 0) glow(Color.White.copy(alpha = light.value))
-            drawContent()
+            val lit = maxOf(touched.value, focused.value).coerceIn(0f, 1f)
+            // Something wide would reach out of what it is in.
+            scale(1 + min(0.04f, 10.dp.toPx() / size.maxDimension) * touched.value) {
+                if (lit > 0) glow(Color.White.copy(alpha = 0.18f * lit))
+                this@draw.drawContent()
+            }
         }
     }
 }

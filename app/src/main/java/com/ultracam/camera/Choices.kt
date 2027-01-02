@@ -330,7 +330,12 @@ internal data class LensInfo(
         return FrameSize((s.size.width / smaller).toInt() and -8, (s.size.height / smaller).toInt() and -8)
     }
 
-    private fun compressions(s: CameraSettings) = if (packs && s.codec == Codec.UCRAW) RawCompression.entries else emptyList()
+    private fun compressions(s: CameraSettings): List<RawCompression> {
+        if (s.codec != Codec.UCRAW) return emptyList()
+        // shortcut: this limit for DENSE is a guess from other phones' speeds, measure it on this one before allowing more.
+        val dense = s.size.pixels.toLong() * s.fps <= 4096L * 3072 * 30
+        return COMPRESSIONS.filter { if (it == RawCompression.DENSE) dense else packs || it.exact }.takeIf { it.size > 1 }.orEmpty()
+    }
 
     fun compression(s: CameraSettings) = s.compression.takeIf { it in compressions(s) } ?: RawCompression.LOSSLESS
 
@@ -549,6 +554,9 @@ internal fun videoBitrate(codec: Codec, size: FrameSize, fps: Int): Int {
     return (uhd30 * size.pixels * fps / (3840L * 2160 * 30)).coerceAtMost(if (codec == Codec.HEVC8 || codec == Codec.HEVC10) HEVC_MOST else Long.MAX_VALUE).toInt()
 }
 
+/** From the largest files to the smallest. */
+internal val COMPRESSIONS = listOf(RawCompression.LOSSLESS, RawCompression.DENSE, RawCompression.FINE, RawCompression.SMALL)
+
 /**
  * For the APV encoder. Measured on real pictures: FINE changes them by a third to half of the sensor's own noise, SMALL
  * by 0.7 to 0.8 of it; with less, blocks show in lifted shadows. With 10 bits lossless isn't much larger than 30 here.
@@ -566,11 +574,11 @@ internal fun packsInTime(codec: Codec, size: FrameSize, fps: Int) = size.pixels.
     else -> 4096L * 3072 * 30
 }
 
-/** Lossless UCRAW takes 30 to 50 % of CinemaDNG in dim light, up to 70 % in bright light or at a high ISO. This counts on the worst. */
+/** Lossless UCRAW takes 30 to 50 % of CinemaDNG in dim light, up to 70 % in bright light or at a high ISO, and DENSE about a tenth less. This counts on the worst. */
 internal fun bytesPerSecond(codec: Codec, size: FrameSize, fps: Int, rawBits: Int = 10, compression: RawCompression = RawCompression.LOSSLESS): Long =
-    if (compression != RawCompression.LOSSLESS) codedBitrate(compression, size, fps, rawBits) / 8
+    if (!compression.exact) codedBitrate(compression, size, fps, rawBits) / 8
     else if (codec == Codec.PRORES_RAW) size.pixels.toLong() * fps * 26 / 80 // 2.6 bits for each pixel, between what Apple gives for RAW and RAW HQ
-    else if (codec.isRaw) (size.pixels * rawBits.toLong() / 8 * fps).let { if (codec == Codec.UCRAW) it * 7 / 10 else it }
+    else if (codec.isRaw) (size.pixels * rawBits.toLong() / 8 * fps).let { if (codec != Codec.UCRAW) it else if (compression == RawCompression.DENSE) it * 63 / 100 else it * 7 / 10 }
     else (videoBitrate(codec, size, fps) + AUDIO_BITRATE) / 8L
 
 internal fun secondsLeft(freeBytes: Long, bytesPerSecond: Long) =

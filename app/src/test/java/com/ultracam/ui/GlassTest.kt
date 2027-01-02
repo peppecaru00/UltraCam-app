@@ -11,11 +11,16 @@ import androidx.compose.ui.unit.dp
 import com.ultracam.ui.glass.Meter
 import com.ultracam.ui.glass.Pane
 import com.ultracam.ui.glass.between
+import com.ultracam.ui.glass.left
 import com.ultracam.ui.glass.nearest
 import com.ultracam.ui.glass.pictureTop
+import com.ultracam.ui.glass.pour
 import com.ultracam.ui.glass.reach
 import com.ultracam.ui.glass.seen
+import com.ultracam.ui.glass.stretch
+import com.ultracam.ui.glass.swell
 import com.ultracam.ui.glass.swing
+import com.ultracam.ui.glass.within
 import kotlin.math.pow
 import kotlin.math.sqrt
 import kotlinx.coroutines.cancelChildren
@@ -53,6 +58,32 @@ class GlassTest {
     }
 
     @Test
+    fun `a menu begins as its key and ends in its place, and the key is gone by then`() {
+        val key = Rect(300f, 40f, 340f, 80f)
+        val goal = Rect(20f, 40f, 340f, 400f)
+        assertEquals(goal, pour(key, goal, 1f))
+        assertEquals(key, pour(key, goal, 0f, part = 1f))
+        // While they take each other's place they look the same.
+        for (opening in listOf(0f, 1f)) {
+            assertEquals(key, left(key, pour(key, goal, 0.01f), 0.01f, opening))
+            assertEquals(null, left(key, pour(key, goal, 0.8f), 0.8f, opening))
+        }
+        val hanging = left(key, pour(key, goal, 0.3f), 0.3f, 0f)!!
+        assertTrue(hanging.width < key.width && hanging.center.y > key.center.y && hanging.center.x < key.center.x)
+    }
+
+    @Test
+    fun `a pulled menu keeps the side it hangs by and gets longer away from its key`() {
+        val menu = Rect(100f, 50f, 300f, 450f)
+        assertEquals(menu, stretch(menu, Offset.Zero, 1f, fromBottom = false))
+        with(stretch(menu, Offset(0f, 0.5f), 1f, fromBottom = false)) {
+            assertEquals(menu.right, right, 0.01f)
+            assertTrue(height > menu.height && width < menu.width && bottom > menu.bottom)
+        }
+        assertTrue(stretch(menu, Offset(0f, -0.5f), 1f, fromBottom = true).top < menu.top)
+    }
+
+    @Test
     fun `a drop goes to what is next to the finger, stays in its line and gives a little at the ends`() {
         val places = mapOf(0 to Rect(0f, 0f, 40f, 30f), 1 to Rect(40f, 0f, 100f, 30f), 2 to Rect(60f, 40f, 100f, 70f))
         assertEquals(listOf(0, 1, 1, 2), listOf(Offset(-50f, 90f / 8), Offset(41f, 5f), Offset(80f, 34f), Offset(80f, 39f)).map { nearest(places, it) { true } })
@@ -63,6 +94,16 @@ class GlassTest {
         assertTrue(far.x in 77f..78f && far.y == 15f)
         assertEquals(Rect(-10f, 0f, 50f, 30f), between(Rect(-30f, 0f, 50f, 30f), wide = 200, out = 10f))
         assertEquals(Rect(150f, 0f, 210f, 30f), between(Rect(150f, 0f, 240f, 30f), wide = 200, out = 10f))
+    }
+
+    @Test
+    fun `a long drop keeps its writing and its ends in sight`() {
+        assertEquals(0.18f, swell(20f, grow = 6f))
+        assertEquals(3f, swell(300f, grow = 6f) * 300 / 2, 0.001f)
+        assertEquals(Rect(10f, 0f, 90f, 20f), within(Rect(-30f, 0f, 120f, 20f), 10f..90f, lifted = 1f))
+        assertEquals(Rect(-30f, 0f, 120f, 20f), within(Rect(-30f, 0f, 120f, 20f), 10f..90f, lifted = 0f))
+        assertEquals(Rect(-20f, 0f, 0f, 20f), within(Rect(-50f, 0f, 0f, 20f), 10f..90f, lifted = 1f))
+        assertEquals(Rect(200f, 0f, 220f, 20f), within(Rect(200f, 0f, 260f, 20f), 10f..90f, lifted = 1f))
     }
 
     @Test

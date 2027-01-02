@@ -1,5 +1,9 @@
 #pragma once
+#ifdef __ANDROID__
 #include <android/hardware_buffer.h>
+#else
+struct AHardwareBuffer; // tools/ucraw2mov has none
+#endif
 #include <memory>
 #include <string>
 #include <vector>
@@ -78,6 +82,8 @@ public:
     virtual const std::vector<cl::Float4> &motion() = 0;
     /** Stores the one [back] before the newest. [picture] is complete when a [mark] made later is reached. Null, or what went wrong. [warps] is null or has [count] matrices, row by row, from the middle of a stored pixel to its place in the developed picture: one, or one for each edge of equally high bands of that picture. With a [share] below 1 it only covers so much of what is in [picture], which another developer may have stored. */
     virtual const char *store(int back, AHardwareBuffer *picture, const float *warps, int count, bool plain = false, float share = 1) = 0;
+    /** The same as [store] for [Layout::P210], but into memory: every line's brightness, then every line's colours, outWidth values each. Waits for it. */
+    virtual const char *read(int back, uint16_t *into) = 0;
     /** What [store] would show, only [width] x [height] and in the curve's colours: four bytes a pixel. */
     virtual const char *peek(int back, const float *warps, int count, int width, int height, uint8_t *into) = 0;
     /** For [reached]: all that the chip was given so far. */

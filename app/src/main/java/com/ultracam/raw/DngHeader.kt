@@ -39,6 +39,8 @@ internal class ClipInfo(
 ) {
     /** Which column of the first row is green. */
     val firstGreen get() = cfa.indexOf(1)
+    /** [cfa] as a number that [cfaPattern] knows. */
+    val pattern get() = (0..3).first { cfaPattern(it).contentEquals(cfa) }
 }
 
 /** What can change with every frame; null when the camera did not report it. */
@@ -108,6 +110,7 @@ internal fun dngHeader(clip: ClipInfo, frame: FrameInfo): ByteArray {
         signedRationals(51044, clip.fps, 1), // FrameRate
     )
     frame.neutral?.let { main += rationals(50728, *it) } // AsShotNeutral
+    frame.noise?.let { (shot, floor) -> main += Entry(51041, 12, 2, data(16) { putDouble(shot).putDouble(floor) }) } // NoiseProfile, the same for all colours
     // Android lists daylight first. The DNG specification allows either order, but some readers interpolate only with
     // the warmer light (lower temperature) first, which is what Adobe's own code sorts to.
     clip.calibrations.sortedBy { kelvin(it.illuminant) }.forEachIndexed { i, light ->

@@ -35,12 +35,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyGridState
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -55,6 +55,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -73,6 +74,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,7 +82,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toOffset
 import androidx.compose.ui.unit.toSize
-import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ultracam.R
@@ -93,10 +94,11 @@ import com.ultracam.clips.ExportSettings
 import com.ultracam.clips.clipsOf
 import com.ultracam.clips.exportsOf
 import com.ultracam.raw.ClipFolder
+import com.ultracam.ui.glass.Door
 import com.ultracam.ui.glass.GlassKey
+import com.ultracam.ui.glass.Grown
 import com.ultracam.ui.glass.Header
 import com.ultracam.ui.glass.HeaderShade
-import com.ultracam.ui.glass.LocalThere
 import com.ultracam.ui.glass.Motion
 import com.ultracam.ui.glass.OnGlass
 import com.ultracam.ui.glass.Passing
@@ -105,10 +107,12 @@ import com.ultracam.ui.glass.Shown
 import com.ultracam.ui.glass.belowHeader
 import com.ultracam.ui.glass.besideCamera
 import com.ultracam.ui.glass.clearOfCamera
+import com.ultracam.ui.glass.glass
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -123,11 +127,20 @@ private val SHADE = Brush.verticalGradient(listOf(Color.Transparent, Body.copy(a
 /** What was read from the clips lately. One that can't be read is tried again the next time; it may still be being saved. */
 class Pictures(private val clips: Clips) {
     private val kept = LruCache<Clip, ClipDetails>(100)
+    private val shapes = ConcurrentHashMap<Clip, Float>()
     private val work = Dispatchers.IO.limitedParallelism(2)
 
     operator fun get(clip: Clip): ClipDetails? = kept[clip]
 
-    suspend fun load(clip: Clip): ClipDetails? = kept[clip] ?: withContext(work) { clips.details(clip, PICTURE_PX)?.also { kept.put(clip, it) } }
+    /** Its width for a height of 1. It is known for longer than the rest, so that nothing moves when the gallery is scrolled back. */
+    fun shape(clip: Clip) = shapes[clip] ?: (16 / 9f)
+
+    suspend fun load(clip: Clip): ClipDetails? = kept[clip] ?: withContext(work) {
+        clips.details(clip, PICTURE_PX)?.also {
+            shapes[clip] = it.width / it.height.toFloat()
+            kept.put(clip, it)
+        }
+    }
 
     /** Whether [these] take the same settings. A movie that nobody looked at yet may turn out not to be log; then its export says so. */
     fun canExport(these: Collection<Clip>) =
@@ -162,9 +175,15 @@ fun GalleryScreen(queue: Boolean, onQueue: (Boolean) -> Unit, onClose: () -> Uni
     var open by remember { mutableStateOf<Clip?>(null) }
     var exporting by remember { mutableStateOf(false) }
     var asking by remember { mutableStateOf<List<Clip>?>(null) }
+    var hdr by remember { mutableStateOf(false) }
+    val bin = remember { Door() }
+    val viewersBin = remember { Door() }
+    val out = remember { Door() }
+    // Which of the two the question came from, also when the viewer has gone meanwhile.
+    var asked by remember { mutableStateOf(bin) }
     var deleting by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    val grid = rememberLazyGridState()
+    val grid = rememberLazyStaggeredGridState()
 
     var visit by remember { mutableIntStateOf(0) }
     LifecycleStartEffect(Unit) {
@@ -245,90 +264,111 @@ fun GalleryScreen(queue: Boolean, onQueue: (Boolean) -> Unit, onClose: () -> Uni
         val exportsClip = exporting && open == null
         BackHandler(selected.isNotEmpty()) { selected = emptySet() }
         BackHandler(exportsClip) { exporting = false }
-        Box(
-            Modifier.fillMaxSize().drawWithContent { if (away.value < 1) drawContent() }.then(if (viewing != null || queue) Modifier.clearAndSetSemantics {} else Modifier),
-        ) {
-            val exportSelected = {
-                // One clip can be trimmed, which needs its picture.
-                if (selected.size == 1) {
-                    open = selected.single()
-                    selected = emptySet()
-                }
-                exporting = true
-            }
-            val folder: @Composable () -> Unit = {
-                val side = if (GLASS) besideCamera() else 0.dp
-                Row(Modifier.padding(start = side + Space.l, end = side), verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.folder_needed), Modifier.weight(1f), color = Faint)
-                    TextKey(stringResource(R.string.folder_allow)) {
-                        File(Environment.getExternalStorageDirectory(), ClipFolder.PATH).mkdirs()
-                        Toast.makeText(context, R.string.folder_why_all, Toast.LENGTH_LONG).show()
-                        askFolder.launch(ClipFolder.place)
+        // Glass over all of it. What is darker then belongs to the picture, or it would lie on the glass.
+        val dark = animateFloatAsState(if (exportsClip || asking != null) 1f else 0f, Motion.smooth(), label = "dark")
+        OnGlass({
+            Box(Modifier.fillMaxSize().then(if (asking != null) Modifier.clearAndSetSemantics {} else Modifier)) {
+                Box(
+                    Modifier.fillMaxSize().drawWithContent { if (away.value < 1) drawContent() }.then(if (viewing != null || queue) Modifier.clearAndSetSemantics {} else Modifier),
+                ) {
+                    val exportSelected = {
+                        // One clip can be trimmed, which needs its picture.
+                        if (selected.size == 1) {
+                            open = selected.single()
+                            selected = emptySet()
+                        }
+                        exporting = true
+                    }
+                    val folder: @Composable () -> Unit = {
+                        val side = if (GLASS) besideCamera() else 0.dp
+                        Row(Modifier.padding(start = side + Space.l, end = side), verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(R.string.folder_needed), Modifier.weight(1f), color = Faint)
+                            TextKey(stringResource(R.string.folder_allow)) {
+                                File(Environment.getExternalStorageDirectory(), ClipFolder.PATH).mkdirs()
+                                Toast.makeText(context, R.string.folder_why_all, Toast.LENGTH_LONG).show()
+                                askFolder.launch(ClipFolder.place)
+                            }
+                        }
+                    }
+                    val onTouch = { it: Clip -> selected = if (it in selected) selected - it else selected + it }
+                    if (GLASS) OnGlass({
+                        ClipGrid(
+                            days, pictures, grid, selected, { open = it }, onTouch, folder.takeIf { !approved }, PaddingValues(top = belowHeader(), bottom = 96.dp),
+                        ) { if (it == last && solid(away.value) == 1f) 0f else 1f }
+                        Shown(all?.isEmpty() == true, Modifier.align(Alignment.Center)) { Text(stringResource(R.string.no_clips)) }
+                        HeaderShade()
+                    }) {
+                        Header(if (deleting) stringResource(R.string.deleting) else if (selected.isEmpty()) stringResource(R.string.clips) else stringResource(R.string.clips_selected, selected.size)) {
+                            val name = queueName(tasks)
+                            Shown(tasks.isNotEmpty() && selected.isEmpty()) { GlassKey(name, { onQueue(true) }) { Text(name, style = Type.format) } }
+                            RoundKey(R.drawable.gl_close, stringResource(if (selected.isEmpty()) R.string.close else R.string.clear_selection)) { if (selected.isEmpty()) onClose() else selected = emptySet() }
+                        }
+                        Shown(selected.isNotEmpty(), Modifier.align(Alignment.BottomCenter).clearOfCamera().padding(bottom = 28.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(Space.xl)) {
+                                val usable = !deleting && selected.isNotEmpty()
+                                RoundKey(R.drawable.gl_share, stringResource(R.string.share), usable) { share(selected) }
+                                RoundKey(R.drawable.gl_export, stringResource(R.string.export), usable && pictures.canExport(selected), out, exportSelected)
+                                RoundKey(R.drawable.gl_delete, stringResource(R.string.delete), usable, bin) {
+                                    asked = bin
+                                    asking = selected.toList()
+                                }
+                            }
+                        }
+                    }
+                    else Column(Modifier.displayCutoutPadding()) {
+                        if (selected.isEmpty()) TopBar(stringResource(R.string.clips)) {
+                            if (tasks.isNotEmpty()) TextKey(queueName(tasks)) { onQueue(true) }
+                            IconButton(R.drawable.ic_close, stringResource(R.string.close), onClick = onClose)
+                        }
+                        else TopBar(if (deleting) stringResource(R.string.deleting) else stringResource(R.string.clips_selected, selected.size)) {
+                            IconButton(R.drawable.ic_share, stringResource(R.string.share), enabled = !deleting) { share(selected) }
+                            IconButton(R.drawable.ic_export, stringResource(R.string.export), enabled = !deleting && pictures.canExport(selected), onClick = exportSelected)
+                            IconButton(R.drawable.ic_delete, stringResource(R.string.delete), enabled = !deleting) { asking = selected.toList() }
+                            IconButton(R.drawable.ic_close, stringResource(R.string.clear_selection)) { selected = emptySet() }
+                        }
+                        if (!approved) folder()
+                        if (all?.isEmpty() == true) Box(Modifier.fillMaxSize(), Alignment.Center) { Text(stringResource(R.string.no_clips)) }
+                        else ClipGrid(days, pictures, grid, selected, { open = it }, onTouch) { if (it == last && solid(away.value) == 1f) 0f else 1f }
                     }
                 }
-            }
-            val onTouch = { it: Clip -> selected = if (it in selected) selected - it else selected + it }
-            if (GLASS) OnGlass({
-                ClipGrid(
-                    days, pictures, grid, selected, { open = it }, onTouch, folder.takeIf { !approved }, PaddingValues(top = belowHeader(), bottom = 96.dp),
-                ) { if (it == last && solid(away.value) == 1f) 0f else 1f }
-                Shown(all?.isEmpty() == true, Modifier.align(Alignment.Center)) { Text(stringResource(R.string.no_clips)) }
-                HeaderShade()
-            }) {
-                Header(if (deleting) stringResource(R.string.deleting) else if (selected.isEmpty()) stringResource(R.string.clips) else stringResource(R.string.clips_selected, selected.size)) {
-                    val name = queueName(tasks)
-                    Shown(tasks.isNotEmpty() && selected.isEmpty()) { GlassKey(name, { onQueue(true) }) { Text(name, style = Type.format) } }
-                    RoundKey(R.drawable.gl_close, stringResource(if (selected.isEmpty()) R.string.close else R.string.clear_selection)) { if (selected.isEmpty()) onClose() else selected = emptySet() }
-                }
-                Shown(selected.isNotEmpty(), Modifier.align(Alignment.BottomCenter).clearOfCamera().padding(bottom = 28.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(Space.xl)) {
-                        val usable = !deleting && selected.isNotEmpty()
-                        RoundKey(R.drawable.gl_share, stringResource(R.string.share), usable) { share(selected) }
-                        RoundKey(R.drawable.gl_export, stringResource(R.string.export), usable && pictures.canExport(selected), exportSelected)
-                        RoundKey(R.drawable.gl_delete, stringResource(R.string.delete), usable) { asking = selected.toList() }
+                last?.takeIf { viewer || viewing != null }?.let { clip ->
+                    ViewerScreen(
+                        all.orEmpty(), clip, pictures, exporting, away, viewing == null, { grid.placeOf(clip) }, viewersBin,
+                        onClip = { open = it }, onShare = { share(listOf(clip)) }, onDelete = {
+                            asked = viewersBin
+                            asking = listOf(clip)
+                        }, onExport = { export(listOf(clip), it) }, onHdr = { hdr = it },
+                    ) {
+                        open = null
+                        exporting = false
                     }
                 }
+                // Only fades: with all of the window out of focus the chip took twice as long for each picture.
+                Shown(queue, Modifier.fillMaxSize(), soft = false) { Box(Modifier.fillMaxSize().background(Body).pointerInput(Unit) {}) { QueueScreen(tasks, pictures, exports) { onQueue(false) } } }
+                Passing(message, Modifier.align(Alignment.TopCenter).clearOfCamera().padding(top = if (GLASS) 72.dp else KEY_SIZE + Space.s, start = Space.l, end = Space.l)) { Message(it) { message = null } }
             }
-            else Column(Modifier.displayCutoutPadding()) {
-                if (selected.isEmpty()) TopBar(stringResource(R.string.clips)) {
-                    if (tasks.isNotEmpty()) TextKey(queueName(tasks)) { onQueue(true) }
-                    IconButton(R.drawable.ic_close, stringResource(R.string.close), onClick = onClose)
-                }
-                else TopBar(if (deleting) stringResource(R.string.deleting) else stringResource(R.string.clips_selected, selected.size)) {
-                    IconButton(R.drawable.ic_share, stringResource(R.string.share), enabled = !deleting) { share(selected) }
-                    IconButton(R.drawable.ic_export, stringResource(R.string.export), enabled = !deleting && pictures.canExport(selected), onClick = exportSelected)
-                    IconButton(R.drawable.ic_delete, stringResource(R.string.delete), enabled = !deleting) { asking = selected.toList() }
-                    IconButton(R.drawable.ic_close, stringResource(R.string.clear_selection)) { selected = emptySet() }
-                }
-                if (!approved) folder()
-                if (all?.isEmpty() == true) Box(Modifier.fillMaxSize(), Alignment.Center) { Text(stringResource(R.string.no_clips)) }
-                else ClipGrid(days, pictures, grid, selected, { open = it }, onTouch) { if (it == last && solid(away.value) == 1f) 0f else 1f }
-            }
+            Spacer(Modifier.fillMaxSize().drawBehind { drawRect(Body, alpha = (if (GLASS) 0.35f else Band.alpha) * dark.value.coerceIn(0f, 1f)) })
+        }, plain = hdr) {
             // Covers the grid, so that nothing else can be selected meanwhile.
-            Shown(exportsClip, Modifier.fillMaxSize(), soft = false) {
-                val there = LocalThere.current
-                Box(Modifier.fillMaxSize().background(Band).clickable(null, null) { exporting = false }.displayCutoutPadding()) {
-                    val rising = Modifier.graphicsLayer { translationY = (1 - there.value) * size.height }
-                    ExportPanel(Modifier.align(Alignment.BottomEnd).then(rising), { export(selected.toList(), it) }, { exporting = false }, selected.size.coerceAtLeast(1), logs = selected.filter { it.kind == ClipKind.MOVIE }.map { it.log }.toSet().ifEmpty { null })
+            Grown(exportsClip, out, 28.dp, Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxSize().then(if (exportsClip) Modifier.clickable(null, null) { exporting = false } else Modifier).displayCutoutPadding()) {
+                    ExportPanel(Modifier.align(Alignment.BottomEnd), { if (exportsClip) export(selected.toList(), it) }, { exporting = false }, selected.size.coerceAtLeast(1), logs = selected.filter { it.kind == ClipKind.MOVIE }.map { it.log }.toSet().ifEmpty { null })
                 }
             }
-        }
-        last?.takeIf { viewer || viewing != null }?.let { clip ->
-            ViewerScreen(
-                all.orEmpty(), clip, pictures, exporting, away, viewing == null, { grid.placeOf(clip) },
-                onClip = { open = it }, onShare = { share(listOf(clip)) }, onDelete = { asking = listOf(clip) }, onExport = { export(listOf(clip), it) },
-            ) {
-                open = null
-                exporting = false
+            if (asking != null) {
+                val keep = stringResource(R.string.keep)
+                // The newest one is asked first, so this comes before those of the viewer.
+                BackHandler { asking = null }
+                Spacer(Modifier.fillMaxSize().clickable(null, null, onClickLabel = keep) { asking = null }.semantics { contentDescription = keep })
             }
-        }
-        // Only fades: with all of the window out of focus the chip took twice as long for each picture.
-        Shown(queue, Modifier.fillMaxSize(), soft = false) { Box(Modifier.fillMaxSize().background(Body).pointerInput(Unit) {}) { QueueScreen(tasks, pictures, exports) { onQueue(false) } } }
-        Passing(message, Modifier.align(Alignment.TopCenter).clearOfCamera().padding(top = if (GLASS) 72.dp else KEY_SIZE + Space.s, start = Space.l, end = Space.l)) { Message(it) { message = null } }
-        asking?.let { these ->
-            DeleteQuestion(these, { asking = null }) {
-                asking = null
-                delete(these)
+            Grown(asking != null, asked, QUESTION_CORNER, Modifier.align(Alignment.Center).padding(if (GLASS) 22.dp else Space.l)) {
+                // As it was, while it goes.
+                var these by remember { mutableStateOf(asking.orEmpty()) }
+                asking?.let { these = it }
+                DeleteQuestion(these, { asking = null }) {
+                    asking?.let(::delete)
+                    asking = null
+                }
             }
         }
     }
@@ -350,23 +390,21 @@ fun <T> cellOf(clip: T, days: Map<LocalDate, List<T>>, before: Int): Int? {
 }
 
 /** Where the cell of [clip] is, or null when it is scrolled away. */
-private fun LazyGridState.placeOf(clip: Clip): Rect? = layoutInfo.visibleItemsInfo.find { it.key == clip.file.toString() }?.let {
+private fun LazyStaggeredGridState.placeOf(clip: Clip): Rect? = layoutInfo.visibleItemsInfo.find { it.key == clip.file.toString() }?.let {
     Rect(it.offset.toOffset() - Offset(0f, layoutInfo.viewportStartOffset.toFloat()), it.size.toSize())
 }
 
 @Composable
 private fun ClipGrid(
-    days: Map<LocalDate, List<Clip>>, pictures: Pictures, state: LazyGridState, selected: Set<Clip>, onOpen: (Clip) -> Unit, onSelect: (Clip) -> Unit,
+    days: Map<LocalDate, List<Clip>>, pictures: Pictures, state: LazyStaggeredGridState, selected: Set<Clip>, onOpen: (Clip) -> Unit, onSelect: (Clip) -> Unit,
     first: (@Composable () -> Unit)? = null, room: PaddingValues = PaddingValues(), seen: (Clip) -> Float,
 ) {
     val side = if (GLASS) besideCamera() else 0.dp
-    LazyVerticalGrid(
-        GridCells.Adaptive(if (GLASS) 120.dp else CELL_WIDTH), Modifier.fillMaxSize(), state, room,
-        horizontalArrangement = Arrangement.spacedBy(if (GLASS) 2.dp else Space.xs), verticalArrangement = Arrangement.spacedBy(if (GLASS) 2.dp else Space.xs),
-    ) {
-        if (first != null) item("first", { GridItemSpan(maxLineSpan) }) { first() }
+    val gap = if (GLASS) 2.dp else Space.xs
+    LazyVerticalStaggeredGrid(StaggeredGridCells.Adaptive(CELL_WIDTH), Modifier.fillMaxSize(), state, room, verticalItemSpacing = gap, horizontalArrangement = Arrangement.spacedBy(gap)) {
+        if (first != null) item("first", span = StaggeredGridItemSpan.FullLine) { first() }
         for ((day, those) in days) {
-            item(day.toString(), { GridItemSpan(maxLineSpan) }, "day") {
+            item(day.toString(), "day", StaggeredGridItemSpan.FullLine) {
                 Text(
                     dayName(day, those.first().takenMs), Modifier.animateItem().padding(start = side + Space.l, top = Space.l, bottom = Space.xs).semantics { heading() },
                     color = if (GLASS) Engraved else Faint, style = if (GLASS) Type.value else Type.format,
@@ -403,8 +441,10 @@ private fun ClipCell(clip: Clip, pictures: Pictures, on: Boolean?, place: Modifi
     val chosen = animateFloatAsState(if (on == true) 1f else 0f, Motion.snappy(), label = "chosen")
     Box(
         place
-            .aspectRatio(if (GLASS) 1f else 16 / 9f)
+            .aspectRatio(pictures.shape(clip))
             .background(Unlit)
+            // What swells in it stays in its cell.
+            .clipToBounds()
             .combinedClickable(onLongClickLabel = select, onLongClick = onHold, onClick = onTap)
             .clearAndSetSemantics {
                 contentDescription = listOfNotNull(clip.name, format, length).joinToString()
@@ -451,23 +491,34 @@ private fun formatOf(clip: Clip) = when (clip.kind) {
     ClipKind.CINEMADNG -> stringResource(R.string.codec_raw)
 }
 
+private val QUESTION_CORNER = 38.dp
+
 @Composable
-private fun DeleteQuestion(clips: List<Clip>, onKeep: () -> Unit, onDelete: () -> Unit) = Dialog(onKeep) {
+private fun DeleteQuestion(clips: List<Clip>, onKeep: () -> Unit, onDelete: () -> Unit) {
+    val question = pluralStringResource(R.plurals.delete_ask, clips.size, clips.size)
     val bytes = Formatter.formatShortFileSize(LocalContext.current, clips.sumOf { it.bytes ?: 0 })
     Column(
-        Modifier.widthIn(max = 320.dp)
-            .then(if (GLASS) Modifier.background(Slab, Squircle(30.dp)) else Modifier.background(Body, plate).border(1.dp, Faint.copy(alpha = 0.35f), plate)).padding(Space.xl),
+        // Only outside of it a tap keeps them.
+        Modifier.widthIn(max = if (GLASS) 360.dp else 320.dp).semantics { paneTitle = question }.clickable(null, null) {}
+            .then(if (GLASS) Modifier.glass(QUESTION_CORNER).padding(start = 18.dp, top = 26.dp, end = 18.dp, bottom = 18.dp) else Modifier.background(Body, plate).border(1.dp, Faint.copy(alpha = 0.35f), plate).padding(Space.xl)),
         Arrangement.spacedBy(Space.s),
     ) {
-        Text(pluralStringResource(R.plurals.delete_ask, clips.size, clips.size), style = Type.hero)
+        // The writing is as far from the edge as that in the round ends of the keys.
+        val inset = if (GLASS) Modifier.padding(horizontal = 14.dp) else Modifier
+        Text(question, inset, style = if (GLASS) Type.value else Type.hero)
         Text(
             when {
                 clips.all { it.bytes == null } -> stringResource(R.string.delete_for_good)
                 clips.any { it.bytes == null } -> stringResource(R.string.delete_size_at_least, bytes)
                 else -> stringResource(R.string.delete_size, bytes)
             },
+            inset,
             color = Faint,
         )
+        if (GLASS) Row(Modifier.fillMaxWidth().padding(top = Space.m), Arrangement.spacedBy(10.dp)) {
+            GreyKey(stringResource(R.string.keep), Modifier.weight(1f), onKeep)
+            GreyKey(stringResource(R.string.delete), Modifier.weight(1f), onDelete)
+        } else
         Row(Modifier.fillMaxWidth().padding(top = Space.l), Arrangement.spacedBy(Space.s, Alignment.End)) {
             TextKey(stringResource(R.string.keep), onClick = onKeep)
             PlateButton(stringResource(R.string.delete), onDelete)

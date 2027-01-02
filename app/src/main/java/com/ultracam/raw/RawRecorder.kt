@@ -35,6 +35,7 @@ import com.ultracam.camera.highlights
 import com.ultracam.camera.isMovie
 import com.ultracam.camera.lift
 import com.ultracam.camera.noise
+import com.ultracam.camera.pictureAxes
 import com.ultracam.camera.rawSize
 import java.io.File
 import java.io.IOException
@@ -74,7 +75,7 @@ internal class RawRecorder(
     /** Gets them now and then, and always for a picture that comes while nothing is recorded. */
     private val onHighlights: (Highlights) -> Unit,
 ) : ClipRecorder {
-    private val coded = compression != RawCompression.LOSSLESS
+    private val coded = !compression.exact
     /** The graphics chip has to read the pictures. */
     private val shared = coded || codec == Codec.PRORES_RAW
     // Only the 16-bit format has room for the extra shades of two gains, and the graphics chip reads no other.
@@ -129,7 +130,7 @@ internal class RawRecorder(
     /** A picture, and how many lost ones before it it also stands in for. */
     private class Shot(val image: Image, val copies: Int)
 
-    private inner class Clip(val name: String, val files: ClipFiles, val info: ClipInfo, val sound: WavRecorder?) {
+    private inner class Clip(val name: String, val files: ClipFiles, val info: ClipInfo, val sound: WavRecorder?, val motion: MotionRecorder?) {
         val startNs = if (sensorUsesBootClock) SystemClock.elapsedRealtimeNanos() else 0
         val gaps = GapCounter(fps)
         val pairs = FrameMatcher<Shot, TotalCaptureResult>(RESULT_WAIT) { shot, result -> queue(this, shot, result) }
@@ -171,7 +172,11 @@ internal class RawRecorder(
         }
         _stats.value = RecordingStats()
         val sound = recordSound(soundFile(name), microphone) { loud -> _stats.update { it.copy(sound = loud) } }
-        synchronized(lock) { clip = Clip(name, files, info, sound) }
+        // Without a common clock nobody can tell which picture a turn belongs to, and a movie has no place for it.
+        val motion = if (!sensorUsesBootClock || codec.isMovie) null else MotionRecorder(
+            context, pictureAxes(characteristics[CameraCharacteristics.SENSOR_ORIENTATION] ?: 90, characteristics[CameraCharacteristics.LENS_FACING] == CameraMetadata.LENS_FACING_FRONT),
+        )
+        synchronized(lock) { clip = Clip(name, files, info, sound, motion) }
     }
 
     override fun onCaptureResult(result: TotalCaptureResult) {
@@ -210,7 +215,11 @@ internal class RawRecorder(
     private fun queue(clip: Clip, shot: Shot, result: TotalCaptureResult?) {
         val number = clip.numbered
         clip.numbered += 1 + shot.copies
-        if (number == 0) clip.sound?.alignTo(if (sensorUsesBootClock) shot.image.timestamp else SystemClock.elapsedRealtimeNanos())
+        if (number == 0) {
+            clip.sound?.alignTo(if (sensorUsesBootClock) shot.image.timestamp else SystemClock.elapsedRealtimeNanos())
+            val skew = result?.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW) ?: 0
+            clip.motion?.alignTo(shot.image.timestamp + ((result?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0) + skew) / 2, skew / 1e6 * clip.info.height / rows)
+        }
         // A picture without a matrix must not have other colours than the rest of the clip.
         val forward = result?.let(::cameraMatrix)?.let(::forwardMatrix) ?: clip.forward
         clip.forward = forward
@@ -277,6 +286,7 @@ internal class RawRecorder(
             current
         }
         clip.sound?.finish(clip.gaps.stretch())
+        val motion = clip.motion?.finish(clip.gaps.stretch())
         clip.writers.shutdown()
         clip.writers.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS)
 
@@ -289,7 +299,7 @@ internal class RawRecorder(
             throw IOException("${failure?.message ?: "No RAW frames arrived from the camera"}, so nothing was saved", failure)
         }
         try {
-            clip.files.finish(sound.takeIf { it.exists() }, clip.numbered, missing = failure != null)
+            clip.files.finish(sound.takeIf { it.exists() }, motion, clip.numbered, missing = failure != null)
         } catch (e: Exception) {
             throw IOException("The frames are safe in ${clip.files.place}, but the sound had to stay in ${sound.path}", e)
         }

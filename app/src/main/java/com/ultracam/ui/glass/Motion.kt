@@ -7,6 +7,7 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.VisibilityThreshold
@@ -22,6 +23,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Box
@@ -32,10 +34,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -51,12 +55,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /** A spring the way Apple describes them: one swing takes [seconds], and it goes past its goal by more the larger [bounce] is, from 0, not at all, to 1. */
@@ -91,7 +98,7 @@ private val HALF_PIXEL = Rect(0.5f, 0.5f, 0.5f, 0.5f)
 /** Glass swings past its goal by a little, as a drop does. */
 internal val liquid = swing(0.4f, 0.18f, HALF_PIXEL)
 
-/** Glass that shrinks back into a key doesn't, because the key's own size is the end. */
+/** What shrinks back to where it came from doesn't, because the size of that is the end. */
 internal val closing = swing(0.36f, 0f, HALF_PIXEL)
 
 /** What is on glass comes a little after it and goes a little before it. */
@@ -107,8 +114,8 @@ internal fun Modifier.appearing(there: State<Float>, soft: Boolean = true) = gra
 
 /** Comes and goes with its glass. */
 @Composable
-internal fun Shown(visible: Boolean, modifier: Modifier = Modifier, soft: Boolean = true, leaves: SpringSpec<Float> = Motion.away(), content: @Composable () -> Unit) {
-    val there = animateFloatAsState(if (visible) 1f else 0f, if (visible) Motion.smooth() else leaves, label = "shown")
+internal fun Shown(visible: Boolean, modifier: Modifier = Modifier, soft: Boolean = true, leaves: SpringSpec<Float> = Motion.away(), comes: SpringSpec<Float> = Motion.smooth(), content: @Composable () -> Unit) {
+    val there = animateFloatAsState(if (visible) 1f else 0f, if (visible) comes else leaves, label = "shown")
     val any by remember { derivedStateOf { there.value > 0f } }
     if (visible || any) CompositionLocalProvider(LocalThere provides within(there)) { Box(modifier.appearing(there, soft = soft)) { content() } }
 }
@@ -118,6 +125,21 @@ internal fun Shown(visible: Boolean, modifier: Modifier = Modifier, soft: Boolea
 private fun within(there: State<Float>): State<Float> {
     val around = LocalThere.current
     return remember(there, around) { derivedStateOf { there.value * around.value } }
+}
+
+/** What the [glass] in it pours out of. */
+internal val LocalPour = compositionLocalOf<Pour?> { null }
+
+/** Its [glass], of [corner], pours out of the key [from] and back into it, and what is written on it goes along. The key stays what it is below it. */
+@Composable
+internal fun Grown(visible: Boolean, from: Door, corner: Dp, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val density = LocalDensity.current
+    val pour = remember(from, density) { Pour(corner, density, melts = false) { from.place } }
+    val scope = rememberCoroutineScope()
+    // As in [Sheets] not in the effect's own scope, where it would lose its speed.
+    LaunchedEffect(pour, visible) { scope.launch { pour.run(visible, bounce = 0.12f) } }
+    val any by remember(pour) { derivedStateOf { pour.there.value > 0f } }
+    if (visible || any) CompositionLocalProvider(LocalPour provides pour) { Box(modifier) { content() } }
 }
 
 /** One thing after the other in the same place. [content] gets how much of it is there. What stands around it makes [room] at once and not only when the old one is gone. */
@@ -176,23 +198,32 @@ internal fun Modifier.dimmed(on: Boolean, to: Float): Modifier {
 @Composable
 internal fun MutableInteractionSource.swelling(): State<Float> {
     val swelling = remember { Animatable(0f) }
-    LaunchedEffect(this) {
-        var dragged = false
-        interactions.collect {
-            if (it is DragInteraction) dragged = it is DragInteraction.Start
-            when (it) {
-                is PressInteraction.Press, is DragInteraction.Start -> launch { swelling.animateTo(1f, Motion.touch()) }
-                is PressInteraction.Release, is DragInteraction.Stop -> launch {
-                    // A short tap is seen as well.
-                    if (swelling.value < 0.8f) swelling.animateTo(1f, Motion.touch())
-                    swelling.animateTo(0f, Motion.bouncy())
-                }
-                // A touch that becomes a drag is cancelled, but the finger is still there.
-                is PressInteraction.Cancel, is DragInteraction.Cancel -> if (!dragged) launch { swelling.animateTo(0f, Motion.bouncy()) }
+    LaunchedEffect(this) { swell(swelling) }
+    return swelling.asState()
+}
+
+/** The same for what has no composition. Never ends. */
+internal suspend fun InteractionSource.swell(swelling: Animatable<Float, AnimationVector1D>) = coroutineScope {
+    var dragged = false
+    interactions.collect {
+        if (it is DragInteraction) dragged = it is DragInteraction.Start
+        when (it) {
+            is PressInteraction.Press, is DragInteraction.Start -> launch { swelling.animateTo(1f, Motion.touch()) }
+            is PressInteraction.Release, is DragInteraction.Stop -> launch {
+                // A short tap is seen as well.
+                if (swelling.value < 0.8f) swelling.animateTo(1f, Motion.touch())
+                swelling.animateTo(0f, Motion.bouncy())
             }
+            // A touch that becomes a drag is cancelled, but the finger is still there.
+            is PressInteraction.Cancel, is DragInteraction.Cancel -> if (!dragged) launch { swelling.animateTo(0f, Motion.bouncy()) }
         }
     }
-    return swelling.asState()
+}
+
+/** What is written on glass that is [touched] swells with it. On long glass [by] less, or it would come too near to the ends. */
+internal fun Modifier.swells(touched: State<Float>, by: Float = 0.04f) = graphicsLayer {
+    scaleX = 1 + by * touched.value
+    scaleY = scaleX
 }
 
 /** What this shows at the moment, [scale] times as large. */

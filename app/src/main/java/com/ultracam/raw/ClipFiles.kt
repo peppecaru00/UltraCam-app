@@ -36,13 +36,13 @@ internal interface ClipFiles {
      */
     fun save(first: Int, frames: List<FrameInfo>, image: Image, myTurn: () -> Unit): Long
 
-    /** Adds the [sound] when all frames are saved. After an error some of the [numbered] ones may be [missing]. */
-    fun finish(sound: File?, numbered: Int, missing: Boolean)
+    /** Adds the [sound] and a [motionLog] when all frames are saved. After an error some of the [numbered] ones may be [missing]. */
+    fun finish(sound: File?, motion: String?, numbered: Int, missing: Boolean)
 
     fun delete()
 }
 
-/** CinemaDNG: a folder with a DNG file for every frame and a WAV file. */
+/** CinemaDNG: a folder with a DNG file for every frame, a WAV file and how the phone moved. */
 internal class DngFolder(private val context: Context, private val name: String, private val info: ClipInfo) : ClipFiles {
     override val place = "${ClipFolder.PATH}/$name"
     private val dir = File(Environment.getExternalStorageDirectory(), place)
@@ -72,8 +72,9 @@ internal class DngFolder(private val context: Context, private val name: String,
         return headers.size * (DNG_HEADER_BYTES + info.width * info.bits.toLong() / 8 * info.height)
     }
 
-    override fun finish(sound: File?, numbered: Int, missing: Boolean) {
+    override fun finish(sound: File?, motion: String?, numbered: Int, missing: Boolean) {
         if (missing) closeNumberingGaps(numbered, ::file)
+        if (motion != null) writeMotion(context, name, motion)
         if (sound == null) return
         val copy = ClipFolder.create(context, sound.name, clip = name)
         context.contentResolver.openOutputStream(copy)!!.use { out -> sound.inputStream().use { it.copyTo(out, 1 shl 20) } }
@@ -116,7 +117,7 @@ internal class UcrawFile(
         headers.forEachIndexed { i, header ->
             // Frames that stand in for lost ones have no picture of their own.
             check(
-                Ucraw.pack(first + i, times[i], header, plane.buffer.takeIf { i == 0 }, plane.rowStride, info.width, top, info.height, info.bits),
+                Ucraw.pack(first + i, times[i], header, plane.buffer.takeIf { i == 0 }, plane.rowStride, info.width, top, info.height, info.bits, compression.ordinal, info.pattern),
             )
             if (i == 0) myTurn()
             chunks += added(Ucraw.append(file.fd))
@@ -143,10 +144,11 @@ internal class UcrawFile(
         Unit
     }
 
-    override fun finish(sound: File?, numbered: Int, missing: Boolean) = file.use {
+    override fun finish(sound: File?, motion: String?, numbered: Int, missing: Boolean) = file.use {
         try {
             packer?.finish()
             failure.get()?.let { throw it }
+            if (motion != null) chunks += added(Ucraw.appendMotion(file.fd, motion.toByteArray()))
             if (sound != null) ParcelFileDescriptor.open(sound, ParcelFileDescriptor.MODE_READ_ONLY).use { chunks += added(Ucraw.appendSound(file.fd, it.fd)) }
         } finally {
             if (Ucraw.appendIndex(file.fd, chunks.toLongArray()) < 0) Log.w(TAG, "$place has no index")
@@ -205,7 +207,7 @@ internal class ProresFile(context: Context, name: String, private val info: Clip
         return counted - before
     }
 
-    override fun finish(sound: File?, numbered: Int, missing: Boolean) {
+    override fun finish(sound: File?, motion: String?, numbered: Int, missing: Boolean) {
         Prores.deleteTransformer(transformer)
         place = movie.finish(sound)
     }
@@ -243,7 +245,7 @@ internal object Ucraw {
 
     /** Compresses a frame into memory of the calling thread, for [append]. Without [pixels] it has the same picture as the one before. Returns 0 or an errno value. */
     external fun pack(
-        number: Int, timeNs: Long, header: ByteArray, pixels: ByteBuffer?, rowStride: Int, width: Int, top: Int, height: Int, bits: Int,
+        number: Int, timeNs: Long, header: ByteArray, pixels: ByteBuffer?, rowStride: Int, width: Int, top: Int, height: Int, bits: Int, compression: Int, pattern: Int,
     ): Int
 
     /** The same with a [picture] from [ApvPacker]. */
@@ -253,6 +255,7 @@ internal object Ucraw {
 
     external fun append(file: Int): Long
     external fun appendSound(file: Int, wav: Int): Long
+    external fun appendMotion(file: Int, log: ByteArray): Long
     external fun appendIndex(file: Int, chunks: LongArray): Long
 
     // For UcrawReader. What these return is explained in ucraw.cpp.

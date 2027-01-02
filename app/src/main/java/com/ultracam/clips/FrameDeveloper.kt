@@ -74,7 +74,7 @@ internal class FrameDeveloper(first: DngFacts, private val settings: ExportSetti
         val peak = SENSOR_WHITE.toFloat() * about.lift * 2f.pow(settings.ev)
         val shading = about.shading ?: EVEN
         val problem = NativeDeveloper.develop(
-            native, null, pixels, about.width, 0, 0, developerValues(about.black, about.white.toFloat(), grey, matrix, peak),
+            native, null, pixels, about.width, 0, 0, developerValues(about.black, about.white.toFloat(), grey, matrix, peak, about.noise?.first?.toFloat() ?: 0f, about.noise?.second?.toFloat() ?: 0f),
             shading.columns, shading.rows, shading.gains, about.top, about.sensorRows, about.width, about.height,
         ) ?: stored(native, into)
         if (problem != null) throw IOException("A picture couldn't be developed: $problem.")

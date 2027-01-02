@@ -35,21 +35,38 @@ public:
     }
 
     /** Null, or what is missing. */
-    const char *open(bool patient) {
+    const char *open([[maybe_unused]] bool patient) {
         const std::lock_guard lock(building);
         if (context) return nullptr;
         if (!api.load()) return "the phone gives apps no OpenCL";
+        cl::Int e;
+        std::vector<intptr_t> hints;
+#ifdef __ANDROID__
         cl::Platform platform;
         if (api.clGetPlatformIDs(1, &platform, nullptr) || api.clGetDeviceIDs(platform, cl::kGpu, 1, &device, nullptr)) return "no graphics chip";
         const std::string extensions = about(cl::kDeviceExtensions);
         if (extensions.find("cl_qcom_android_ahardwarebuffer_host_ptr") == std::string::npos) return "the graphics chip can't share pictures";
-        cl::Int e;
-        std::vector<intptr_t> hints;
         // Without this one the chip starts slowly, and at 60 fps one of a clip's first pictures is lost.
         if (extensions.find("cl_qcom_perf_hint") != std::string::npos) hints.insert(hints.end(), {cl::kContextPerfHint, cl::kPerfHintHigh});
         // The camera uses the chip too, and silently drops RAW pictures when it has to wait for us. At 30 fps there is time to
         // let it go first. At 60 there isn't, but [OpenCl::run] lets it in between. Both together are worse than either.
         if (patient && extensions.find("cl_qcom_priority_hint") != std::string::npos) hints.insert(hints.end(), {cl::kContextPriorityHint, cl::kPriorityLow});
+#else
+        // A graphics card before what is in the processor.
+        cl::Platform all[8];
+        cl::Uint platforms = 0;
+        if (api.clGetPlatformIDs(8, all, &platforms)) platforms = 0;
+        for (cl::Uint i = 0, best = 2; i < std::min(platforms, 8u); i++) {
+            cl::Device some[8];
+            cl::Uint devices = 0, shares = 1;
+            if (api.clGetDeviceIDs(all[i], cl::kGpu, 8, some, &devices)) continue;
+            for (cl::Uint k = 0; k < std::min(devices, 8u); k++) {
+                api.clGetDeviceInfo(some[k], cl::kSharesMemory, sizeof shares, &shares, nullptr);
+                if (shares < best) best = shares, device = some[k];
+            }
+        }
+        if (!device) return "no graphics chip with OpenCL";
+#endif
         hints.push_back(0);
         return (context = api.clCreateContext(hints.size() > 1 ? hints.data() : nullptr, 1, &device, nullptr, nullptr, &e)) ? nullptr : "no context";
     }
@@ -63,7 +80,8 @@ public:
         uint64_t name = 0xcbf29ce484222325;
         for (const char c : whole + about(cl::kDriverVersion)) name = (name ^ uint8_t(c)) * 0x100000001b3;
         const std::string file = folder().empty() ? "" : folder() + "/" + std::to_string(name) + ".cl";
-        const std::string build = "-cl-std=CL3.0 -cl-mad-enable" + options;
+        const bool old = about(cl::kDeviceVersion).starts_with("OpenCL 2"); // no phone's
+        const std::string build = (old ? "-cl-std=CL2.0 -cl-mad-enable" : "-cl-std=CL3.0 -cl-mad-enable") + options;
         if (cl::Program kept = load(file, build)) return programs[whole] = kept;
         cl::Int e;
         cl::Program made = api.clCreateProgramWithSource(context, 1, &source, nullptr, &e);
@@ -197,6 +215,7 @@ protected:
         return (kernel = api.clCreateKernel(program, name, &e)) ? nullptr : "no kernel";
     }
 
+#ifdef __ANDROID__
     /** Without a [layout] it is a RAW picture. */
     const Shared *share(AHardwareBuffer *buffer, std::optional<Layout> layout) {
         uint64_t id;
@@ -220,6 +239,9 @@ protected:
         shared.memory = api.clCreateBuffer(context, (layout ? cl::kReadWrite : cl::kReadOnly) | cl::kUseHostPointer | cl::kExtendedHostPointer, 0, &host, &e);
         return shared.memory ? &(buffers[id] = shared) : nullptr;
     }
+#else
+    const Shared *share(AHardwareBuffer *, std::optional<Layout>) { return nullptr; }
+#endif
 
     /**
      * One work item for each of [width] x [height], with everything the kernel [work] takes. Groups of 16 x [Lines] suit
@@ -232,6 +254,9 @@ protected:
 
     /** The same in groups of [across] x [lines], which have to fit into [width] x [height], or for no [lines] those that the chip would choose. */
     template <typename... Arguments> cl::Int runIn(size_t across, size_t lines, cl::Kernel work, size_t width, size_t height, const Arguments &...arguments) {
+#ifndef __ANDROID__
+        if (lines && (width % across || height % lines)) lines = 0; // not every PC's chip can leave groups incomplete
+#endif
         cl::Uint n = 0; cl::Int e = 0;
         ((e |= api.clSetKernelArg(work, n++, sizeof arguments, &arguments)), ...);
         const size_t step = std::max<size_t>(16, lines), strip = strips ? std::max(step, kStrip / width / step * step) : height, group[2] = {across, lines};

@@ -8,6 +8,7 @@
 //          before: it stands in for a frame the camera lost. A CinemaDNG file is the header, zeros up to
 //          Frame::pixelsAt, and the pixels as packWideRow() packs them.
 //   WAVE   the sound as a complete WAV file.
+//   GCSV   how the phone moved, as a complete .gcsv file, which Gyroflow reads.
 //   INDX   where each chunk before this one starts, then where this one starts, 64 bits each. The last chunk; a file
 //          without it was cut off.
 //
@@ -21,15 +22,20 @@
 // the first one lowest. Even and odd columns take turns, even ones first (and in the lower 4 bits).
 // No block needs more bits than the pixels have, so even noise grows by no more than half a bit per pixel.
 //
-// All others are one access unit of APV, as the phone's encoder writes it: a 10-bit 4:2:2 picture whose
+// Compression 3 has no loss either: a smaller picture for about twice the work. It is a frame of CRAW Dense, codec 5 of Cinematic RAW Studio by
+// matthew777777, without its own checksum: https://github.com/matthew777777/CinematicRAWStudio-Spec, chapters 3.1 to 3.3 and 3.10. See craw/NOTICE.
+//
+// 1 and 2 are one access unit of APV, as the phone's encoder writes it: a 10-bit 4:2:2 picture whose
 // samples are the RAW pixels in another order, see Coded. codeValues() has the RAW value of each of its 1024 codes.
 #pragma once
 
+#include "craw/Dense.h"
 #include "dng_writer.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <memory>
 #include <vector>
 
 namespace ucraw {
@@ -54,6 +60,9 @@ struct Frame {
     uint16_t compression = 0;
     uint16_t firstGreen = 0; // which column of the first row is green, 0 or 1; only for APV
 };
+
+constexpr uint16_t LOSSLESS = 0, FINE = 1, SMALL = 2, DENSE = 3; // Frame::compression
+constexpr bool isApv(const Frame &f) { return f.compression == FINE || f.compression == SMALL; }
 
 constexpr size_t CHECK_BYTES = 8;
 /** Packing and unpacking move whole words and may touch this much behind the end. */
@@ -238,6 +247,109 @@ bool unpackPicture(const uint8_t *in, size_t bytes, size_t width, size_t height,
 
 // endregion
 
+// region Dense pictures
+
+/** Pixels on each side of a tile. */
+constexpr uint32_t TILE = 256;
+
+/** What CRAW has before the tiles. Behind it is where each of them starts and where the last one ends, 32 bits each, counted from the first tile. */
+struct DenseStart {
+    uint8_t codec = 5, bits, pattern; // RGGB, GRBG, GBRG, BGGR
+    uint8_t flags = 1;                // there is no checksum
+    uint32_t width, height;
+    uint16_t tile = TILE / 2, rice;   // the first guess how much neighbours differ
+    uint32_t sum = 0, tiles;
+};
+
+constexpr uint32_t tiles(const Frame &f) { return ((f.width + TILE - 1) / TILE) * ((f.height + TILE - 1) / TILE); }
+
+/** A tile that packing wouldn't make smaller has its bare pixels. */
+constexpr size_t storedBytes(size_t width, size_t height) { return 1 + width * height * 2; }
+
+inline size_t mostDenseBytes(const Frame &f) {
+    return sizeof(DenseStart) + (tiles(f) + 1) * 4 + tiles(f) + size_t(f.width) * f.height * 2 + craw::detail::denseBound(TILE / 2, TILE / 2);
+}
+
+/** Packs a picture of even height as [packPicture] does. [out] needs room for mostDenseBytes(). Returns the size. */
+inline size_t packDense(const uint8_t *src, size_t stride, const Frame &f, int pattern, uint8_t *out) {
+    const DenseStart start{.bits = uint8_t(f.bits), .pattern = uint8_t(pattern), .width = f.width, .height = f.height, .rice = uint16_t(64 << (f.bits - 10)), .tiles = tiles(f)};
+    memcpy(out, &start, sizeof start);
+    uint8_t *place = out + sizeof start, *const first = place + (start.tiles + 1) * 4, *to = first;
+    const auto mask = uint16_t((1 << f.bits) - 1);
+    std::vector<uint16_t> pixels(TILE * TILE);
+    const auto mark = [&] {
+        const auto at = uint32_t(to - first);
+        memcpy(place, &at, 4);
+        place += 4;
+    };
+    for (uint32_t top = 0; top < f.height; top += TILE) {
+        for (uint32_t left = 0; left < f.width; left += TILE) {
+            const uint32_t width = std::min(TILE, f.width - left), height = std::min(TILE, f.height - top);
+            for (uint32_t y = 0; y < height; y++) {
+                const uint8_t *row = src + (top + y) * stride;
+                uint16_t *__restrict line = &pixels[y * TILE];
+                if (f.bits == 10) {
+                    spreadRaw10(row + left / 4 * 5, line, width);
+                    continue;
+                }
+                memcpy(line, row + left * 2, width * 2);
+                for (uint32_t x = 0; x < width; x++) line[x] &= mask;
+            }
+            mark();
+            uint16_t most = 0;
+            const size_t bytes = craw::detail::denseEncodeTile({pixels.data(), TILE, int(f.bits), pattern, start.rice, 0, 0, width / 2, height / 2}, to, most);
+            if (bytes && bytes < storedBytes(width, height)) {
+                to += bytes;
+                continue;
+            }
+            *to++ = 1;
+            for (uint32_t cell = 0; cell < 4; cell++) {
+                for (uint32_t y = cell / 2; y < height; y += 2) for (uint32_t x = cell % 2; x < width; x += 2, to += 2) memcpy(to, &pixels[y * TILE + x], 2);
+            }
+        }
+    }
+    mark();
+    return size_t(to - out);
+}
+
+/** Puts the picture into [out], rows without gaps. False when [in] can't be a picture like [f]. */
+inline bool unpackDense(const uint8_t *in, size_t bytes, const Frame &f, uint16_t *out) {
+    DenseStart start;
+    const size_t before = sizeof start + (size_t(tiles(f)) + 1) * 4;
+    if (bytes < before || f.height % 2) return false;
+    memcpy(&start, in, sizeof start);
+    if (start.codec != 5 || start.bits != f.bits || start.pattern > 3 || start.width != f.width || start.height != f.height || start.tile != TILE / 2 || start.tiles != tiles(f)) return false;
+    const auto mask = uint16_t((1 << f.bits) - 1);
+    const uint8_t *const first = in + before;
+    uint32_t n = 0;
+    for (uint32_t top = 0; top < f.height; top += TILE) {
+        for (uint32_t left = 0; left < f.width; left += TILE, n++) {
+            const uint32_t width = std::min(TILE, f.width - left), height = std::min(TILE, f.height - top);
+            uint32_t at[2];
+            memcpy(at, in + sizeof start + n * 4, sizeof at);
+            if (at[0] >= at[1] || at[1] > bytes - before) return false;
+            const uint8_t *tile = first + at[0];
+            const size_t size = at[1] - at[0];
+            uint16_t *to = out + size_t(top) * f.width + left;
+            if (*tile == 0) {
+                if (craw::detail::denseDecodeTile(tile, size, int(f.bits), start.pattern, start.rice, width / 2, height / 2, to, f.width)) return false;
+                continue;
+            }
+            if (*tile++ != 1 || size != storedBytes(width, height)) return false;
+            for (uint32_t cell = 0; cell < 4; cell++) {
+                for (uint32_t y = cell / 2; y < height; y += 2) for (uint32_t x = cell % 2; x < width; x += 2, tile += 2) {
+                    uint16_t value;
+                    memcpy(&value, tile, 2);
+                    to[size_t(y) * f.width + x] = value & mask;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+// endregion
+
 // region Writing. Everything returns an errno value: sizes and places are never negative, errors always are.
 
 /** Fills the space up to the next multiple of 8 and adds the checksum. Returns the size with both. */
@@ -249,12 +361,15 @@ inline size_t seal(uint8_t *chunk, size_t bytes) {
     return bytes + CHECK_BYTES;
 }
 
-constexpr size_t mostFrameBytes(const Frame &f) {
-    return sizeof(Chunk) + sizeof(Frame) + aligned(f.pixelsAt) + mostPictureBytes(f.width, f.height, int(f.bits)) + 8 + CHECK_BYTES + SLACK;
+inline size_t mostFrameBytes(const Frame &f) {
+    return sizeof(Chunk) + sizeof(Frame) + aligned(f.pixelsAt) + (f.compression == DENSE ? mostDenseBytes(f) : mostPictureBytes(f.width, f.height, int(f.bits))) + 8 + CHECK_BYTES + SLACK;
 }
 
-/** Puts a FRAM chunk into [out], which has room for mostFrameBytes(), and returns its size. [src] is null for a repeated picture. An APV picture is [stride] bytes long. */
-inline size_t packFrame(uint8_t *out, uint32_t number, int64_t timeNs, Frame f, const uint8_t *header, const uint8_t *src, size_t stride) {
+/**
+ * Puts a FRAM chunk into [out], which has room for mostFrameBytes(), and returns its size. [src] is null for a repeated picture. An APV picture is [stride] bytes long.
+ * Only DENSE needs the [pattern] of the colours, see DenseStart.
+ */
+inline size_t packFrame(uint8_t *out, uint32_t number, int64_t timeNs, Frame f, const uint8_t *header, const uint8_t *src, size_t stride, int pattern = 0) {
     f.headerBytes = f.pixelsAt;
     while (f.headerBytes > 0 && header[f.headerBytes - 1] == 0) f.headerBytes--;
     size_t bytes = sizeof(Chunk) + sizeof f;
@@ -262,7 +377,8 @@ inline size_t packFrame(uint8_t *out, uint32_t number, int64_t timeNs, Frame f, 
     memcpy(out + bytes, header, f.headerBytes);
     memset(out + bytes + f.headerBytes, 0, aligned(f.headerBytes) - f.headerBytes);
     bytes += aligned(f.headerBytes);
-    if (src && f.compression) memcpy(out + bytes, src, stride), bytes += stride;
+    if (src && isApv(f)) memcpy(out + bytes, src, stride), bytes += stride;
+    else if (src && f.compression == DENSE) bytes += packDense(src, stride, f, pattern, out + bytes);
     else if (src) bytes += packPicture(src, stride, f.width, f.height, int(f.bits), out + bytes);
     const Chunk head{{'F', 'R', 'A', 'M'}, number, bytes - sizeof(Chunk), timeNs};
     memcpy(out, &head, sizeof head);
@@ -310,17 +426,24 @@ inline int64_t appendSound(int fd, int wav) {
     return at;
 }
 
+/** Adds a chunk that is small enough to be put together in memory, and returns where it is. */
+inline int64_t appendSmall(int fd, const char (&type)[5], const void *data, size_t bytes) {
+    Chunk head{{}, 0, bytes, 0};
+    memcpy(head.type, type, sizeof head.type);
+    const auto *start = reinterpret_cast<const uint8_t *>(&head), *from = static_cast<const uint8_t *>(data);
+    std::vector<uint8_t> chunk(start, start + sizeof head);
+    chunk.insert(chunk.end(), from, from + bytes);
+    chunk.resize(sizeof head + aligned(bytes) + CHECK_BYTES);
+    return append(fd, chunk.data(), seal(chunk.data(), sizeof head + bytes));
+}
+
 /** Ends the file. [places] is where each chunk is. */
 inline int64_t appendIndex(int fd, const int64_t *places, size_t count) {
     const int64_t at = lseek64(fd, 0, SEEK_CUR);
     if (at < 0) return -errno;
-    const size_t bytes = (count + 1) * 8;
-    std::vector<uint8_t> chunk(sizeof(Chunk) + bytes + CHECK_BYTES);
-    const Chunk head{{'I', 'N', 'D', 'X'}, 0, bytes, 0};
-    memcpy(chunk.data(), &head, sizeof head);
-    memcpy(chunk.data() + sizeof head, places, count * 8);
-    memcpy(chunk.data() + sizeof head + count * 8, &at, 8);
-    return append(fd, chunk.data(), seal(chunk.data(), sizeof head + bytes));
+    std::vector<int64_t> all(places, places + count);
+    all.push_back(at);
+    return appendSmall(fd, "INDX", all.data(), all.size() * 8);
 }
 
 // endregion
@@ -390,7 +513,7 @@ struct Place {
 
 struct Contents {
     std::vector<Place> frames;
-    Place sound;            // at 0 when there is none
+    Place sound, motion;    // at 0 when there is none
     bool complete = false;  // false when the end is missing
 };
 
@@ -452,6 +575,7 @@ template <class File> const char *open(File &file, uint64_t size, Contents &cont
     for (const Place &place : places) {
         if (place.is("FRAM")) contents.frames.push_back(place);
         if (place.is("WAVE")) contents.sound = place;
+        if (place.is("GCSV")) contents.motion = place;
     }
     return contents.frames.empty() ? "has no complete frame." : nullptr;
 }
@@ -472,7 +596,7 @@ template <class File> bool loadFrame(File &file, uint64_t at, Loaded &to) {
     memcpy(&f, &to.chunk[sizeof head], sizeof f);
     const uint64_t before = sizeof f + aligned(f.headerBytes);
     if (f.width == 0 || f.width % 4 || f.height == 0 || uint64_t(f.width) * f.height > MOST_PIXELS || (f.bits != 10 && f.bits != 12 && f.bits != 14) ||
-        (f.compression && (f.width % 16 || f.height % 2 || f.firstGreen > 1)) || f.headerBytes > f.pixelsAt || f.pixelsAt > MOST_HEADER || before > head.bytes) return false;
+        (isApv(f) && (f.width % 16 || f.height % 2 || f.firstGreen > 1)) || f.headerBytes > f.pixelsAt || f.pixelsAt > MOST_HEADER || before > head.bytes) return false;
     to.header = &to.chunk[sizeof head + sizeof f];
     to.picture = &to.chunk[sizeof head + before];
     to.pictureBytes = size_t(head.bytes - before);
@@ -512,10 +636,20 @@ template <class Rows> bool appendPixels(const Frame &f, std::vector<uint8_t> &dn
     });
 }
 
+/** Calls [row] with the pixels of every row of a picture that was compressed without loss. False when it is damaged or another kind. */
+template <class Row> bool unpack(const Loaded &from, Row &&row) {
+    const Frame &f = from.frame;
+    if (f.compression == LOSSLESS) return unpackPicture(from.picture, from.pictureBytes, f.width, f.height, int(f.bits), row);
+    if (f.compression != DENSE) return false;
+    const std::unique_ptr<uint16_t[]> pixels(new uint16_t[size_t(f.width) * f.height]);
+    if (!unpackDense(from.picture, from.pictureBytes, f, pixels.get())) return false;
+    for (size_t y = 0; y < f.height; y++) row(&pixels[y * f.width]);
+    return true;
+}
+
 /** The same for a picture that was compressed without loss. */
 inline bool appendPixels(const Loaded &from, std::vector<uint8_t> &dng) {
-    const Frame &f = from.frame;
-    return appendPixels(f, dng, [&](auto &&row) { return unpackPicture(from.picture, from.pictureBytes, f.width, f.height, int(f.bits), row); });
+    return appendPixels(from.frame, dng, [&](auto &&row) { return unpack(from, row); });
 }
 
 // endregion

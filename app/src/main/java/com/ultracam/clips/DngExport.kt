@@ -4,7 +4,9 @@ import android.content.Context
 import android.os.Environment
 import android.util.Log
 import com.ultracam.raw.ClipFolder
+import com.ultracam.raw.motionFrom
 import com.ultracam.raw.wavHeader
+import com.ultracam.raw.writeMotion
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -48,6 +50,7 @@ internal fun exportDng(context: Context, source: RawSource, clip: Clip, frames: 
         }
         while (busy.isNotEmpty()) finishOne()
         if (source.samples != null) writeSound(context, source, name, frames)
+        source.motion()?.let { writeMotion(context, name, motionFrom(it, frames.first.toDouble() / source.first.fps)) }
         return "${ClipFolder.PATH}/$name"
     } catch (e: Throwable) {
         writers.shutdownNow()

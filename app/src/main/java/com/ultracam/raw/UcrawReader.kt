@@ -28,6 +28,9 @@ internal class UcrawReader(private val context: Context, private val file: Parce
     /** Which bytes of the file are a WAV file, or null. */
     val sound: LongRange?
 
+    /** Which are a [motionLog], or null. */
+    val motion: LongRange?
+
     private val places: LongArray
     private val times: LongArray
     private val about = IntArray(5)
@@ -37,9 +40,10 @@ internal class UcrawReader(private val context: Context, private val file: Parce
             val contents = Ucraw.open(file.fd)
             complete = contents[0] != 0L
             sound = (contents[1] until contents[1] + contents[2]).takeIf { contents[1] != 0L }
-            frames = (contents.size - 3) / 2
-            places = LongArray(frames) { contents[3 + it * 2] }
-            times = LongArray(frames) { contents[4 + it * 2] }
+            motion = (contents[3] until contents[3] + contents[4]).takeIf { contents[3] != 0L }
+            frames = (contents.size - 5) / 2
+            places = LongArray(frames) { contents[5 + it * 2] }
+            times = LongArray(frames) { contents[6 + it * 2] }
             // The first frame that isn't damaged speaks for all.
             if (places.none { Ucraw.header(file.fd, it, about) != null }) throw IOException("The clip is damaged")
             width = about[0]
@@ -69,7 +73,7 @@ internal class UcrawReader(private val context: Context, private val file: Parce
 
     /** Puts RAW16 rows, [stride] bytes apart, into a direct buffer from its start on. */
     fun read(frame: Int, into: ByteBuffer, stride: Int) {
-        if (compression == RawCompression.LOSSLESS) return finish(frame, Ucraw.read(file.fd, places, frame, into, stride, width, height))
+        if (compression.exact) return finish(frame, Ucraw.read(file.fd, places, frame, into, stride, width, height))
         unpacker.value.use(frame) { picture ->
             val (luma, colours) = picture.planes
             check(Ucraw.gather(luma.buffer, luma.rowStride, colours.buffer, colours.rowStride, about, into, stride))
@@ -78,7 +82,7 @@ internal class UcrawReader(private val context: Context, private val file: Parce
 
     /** Saves a frame as a DNG file; without loss it is the one that CinemaDNG recording would have made. Never replaces a file. */
     fun writeDng(frame: Int, file: File) {
-        if (compression == RawCompression.LOSSLESS) return finish(frame, Ucraw.writeDng(this.file.fd, places, frame, file.path))
+        if (compression.exact) return finish(frame, Ucraw.writeDng(this.file.fd, places, frame, file.path))
         val pixels = ByteBuffer.allocateDirect(width * height * 2)
         read(frame, pixels, width * 2)
         check(Ucraw.saveDng(file.path, header(frame), pixels, about))

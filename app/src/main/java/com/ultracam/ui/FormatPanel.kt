@@ -56,6 +56,7 @@ import com.ultracam.LensCaps
 import com.ultracam.Microphones
 import com.ultracam.R
 import com.ultracam.RawCompression
+import com.ultracam.camera.COMPRESSIONS
 import com.ultracam.camera.isRaw
 import com.ultracam.camera.prores
 import com.ultracam.camera.videoBitrate
@@ -63,6 +64,7 @@ import com.ultracam.ui.glass.Motion
 import com.ultracam.ui.glass.dimmed
 import com.ultracam.ui.glass.drop
 import com.ultracam.ui.glass.fading
+import com.ultracam.ui.glass.glass
 import com.ultracam.ui.glass.rememberDrop
 
 /** One panel for the choices that make up the format, with what is left on the phone at the bottom. */
@@ -101,8 +103,8 @@ fun FormatChoices(settings: CameraSettings, caps: LensCaps, update: ((CameraSett
             else stringResource(R.string.megabits, videoBitrate(settings.codec, settings.size, settings.fps) / 1_000_000)
             Section(quality) { Cell(rate, on = false, Modifier) } // nothing to choose
         } else {
-            val names = caps.compressions.associateWith { stringResource(compressionName(it)) }
-            Choices(quality, caps.compressions, caps.compression, names::getValue) { compression -> update { it.copy(compression = compression) } }
+            val names = COMPRESSIONS.associateWith { stringResource(compressionName(it)) }
+            Choices(quality, caps.compressions, caps.compression, names::getValue, COMPRESSIONS) { compression -> update { it.copy(compression = compression) } }
         }
         val curves = Curve.entries.associateWith { stringResource(curveName(it)) }
         Choices(stringResource(R.string.curve), caps.curves, if (settings.codec.isRaw) null else caps.curve ?: Curve.REC709, { curves.getValue(it!!) }, Curve.entries) { curve ->
@@ -168,7 +170,7 @@ fun Panel(
     modifier
         // Leaves a part of the picture to see what a choice does.
         .sizeIn(maxWidth = if (GLASS) FORMAT_WIDTH else width, maxHeight = 420.dp)
-        .then(if (GLASS) Modifier.padding(Space.s).clip(Squircle(28.dp)).background(Slab).padding(top = Space.m, bottom = Space.xs) else Modifier.background(Color(0xF0000000)))
+        .then(if (GLASS) Modifier.padding(Space.s).glass(28.dp, panel = true).clip(Squircle(28.dp)).padding(top = Space.m, bottom = Space.xs) else Modifier.background(Color(0xF0000000)))
         .clickable(null, null) {},
 ) {
     val scroll = rememberScrollState()
@@ -205,6 +207,7 @@ private fun microphonesName(microphones: Microphones) = when (microphones) {
 
 internal fun compressionName(compression: RawCompression) = when (compression) {
     RawCompression.LOSSLESS -> R.string.lossless
+    RawCompression.DENSE -> R.string.dense
     RawCompression.FINE -> R.string.fine
     RawCompression.SMALL -> R.string.small
 }
@@ -217,7 +220,8 @@ fun Modifier.marked(on: Boolean) = drawBehind { if (on) indexMark(center.x, Engr
 
 fun DrawScope.indexMark(x: Float, color: Color) {
     val mark = MARK_SIZE.toSize()
-    drawRect(color, Offset(x - mark.width / 2, size.height - mark.height), mark)
+    val place = Rect(Offset(x - mark.width / 2, size.height - mark.height), mark)
+    if (GLASS) drawPath(squircle(place, mark.width / 2), color) else drawRect(color, place.topLeft, mark)
 }
 
 @Composable

@@ -217,10 +217,10 @@ class ChoicesTest {
         assertEquals(36_000_000, videoBitrate(Codec.HEVC10, hd, 24))
         assertEquals(4096L * 3072 * 10 / 8 * 30, bytesPerSecond(Codec.RAW, rawFull, 30))
         assertEquals(4096L * 3072 * 12 / 8 * 30 * 7 / 10, bytesPerSecond(Codec.UCRAW, rawFull, 30, rawBits = 12))
-        for (level in RawCompression.entries.drop(1)) {
+        for (level in RawCompression.entries.filter { !it.exact }) {
             assertEquals(codedBitrate(level, rawFull, 30, 14) / 8, bytesPerSecond(Codec.UCRAW, rawFull, 30, rawBits = 14, level))
         }
-        val levels = RawCompression.entries.map { bytesPerSecond(Codec.UCRAW, rawFull, 60, rawBits = 10, it) }
+        val levels = COMPRESSIONS.map { bytesPerSecond(Codec.UCRAW, rawFull, 60, rawBits = 10, it) }
         assertEquals(levels.sortedDescending(), levels)
         assertEquals(10, secondsLeft(2_000_000_000, 100_000_000))
         assertEquals(0, secondsLeft(500_000_000, 100_000_000))
@@ -329,12 +329,14 @@ class ChoicesTest {
         for (text in listOf(null, "", "2;PRORES;3840;2160;30", "2;H264")) assertNull(settingsFrom(text, listOf(main), main))
     }
 
-    @Test fun `only UCRAW can be compressed, and only by a phone with the encoder`() {
-        val lens = info.copy(modes = info.modes + (Codec.UCRAW to mapOf(rawFull to listOf(30))), packs = true)
-        val small = settings.copy(codec = Codec.UCRAW, size = rawFull, compression = RawCompression.SMALL)
-        assertEquals(RawCompression.SMALL to RawCompression.entries, lens.caps(small).run { compression to compressions })
+    @Test fun `only UCRAW can be compressed, with loss only by a phone with the encoder, and densely only when there is time`() {
+        val lens = info.copy(modes = info.modes + (Codec.UCRAW to mapOf(rawFull to listOf(30, 60))), packs = true)
+        val small = settings.copy(codec = Codec.UCRAW, size = rawFull, fps = 30, compression = RawCompression.SMALL)
+        assertEquals(RawCompression.SMALL to COMPRESSIONS, lens.caps(small).run { compression to compressions })
+        assertEquals(RawCompression.SMALL to COMPRESSIONS - RawCompression.DENSE, lens.caps(small.copy(fps = 60)).run { compression to compressions })
+        assertEquals(RawCompression.LOSSLESS to listOf(RawCompression.LOSSLESS, RawCompression.DENSE), lens.copy(packs = false).caps(small).run { compression to compressions })
         assertEquals(RawCompression.LOSSLESS, lens.caps(small.copy(compression = RawCompression.LOSSLESS)).compression)
-        for (caps in listOf(lens.copy(packs = false).caps(small), lens.caps(settings.copy(compression = RawCompression.SMALL)))) {
+        for (caps in listOf(lens.copy(packs = false).caps(small.copy(fps = 60)), lens.caps(settings.copy(compression = RawCompression.SMALL)))) {
             assertEquals(RawCompression.LOSSLESS to emptyList<RawCompression>(), caps.run { compression to compressions })
         }
         assertEquals(RawCompression.SMALL, lens.settle(small.copy(codec = Codec.H264)).compression) // remembered
@@ -477,7 +479,7 @@ class ChoicesTest {
         val (raw, ucraw) = listOf(Codec.RAW, Codec.UCRAW).map { both.settle(wanted.copy(codec = it)) }
         assertEquals(raw.copy(codec = Codec.UCRAW), ucraw)
         assertEquals(rawWide, ucraw.size)
-        assertEquals(both.caps(raw), both.caps(ucraw))
+        assertEquals(both.caps(raw).copy(compressions = listOf(RawCompression.LOSSLESS, RawCompression.DENSE)), both.caps(ucraw))
         assertEquals(true, both.usesRaw(ucraw))
     }
 

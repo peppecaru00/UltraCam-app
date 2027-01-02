@@ -7,3 +7,4 @@ local.properties
 /FEATURES.md
 /FULL USER GUIDE for MotionCam*.pdf
 /.claude/
+__pycache__/

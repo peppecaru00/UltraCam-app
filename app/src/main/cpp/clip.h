@@ -4,6 +4,7 @@
 #include <deque>
 #include <memory>
 #include <optional>
+#include <unistd.h>
 
 /** What the graphics chip made of a picture. [done] gives its memory back. */
 struct Coefficients {

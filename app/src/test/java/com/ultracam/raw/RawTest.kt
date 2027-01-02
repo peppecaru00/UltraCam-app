@@ -1,6 +1,7 @@
 package com.ultracam.raw
 
 import com.ultracam.Microphones
+import com.ultracam.camera.pictureAxes
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -124,6 +125,28 @@ class RawTest {
         assertEquals(0, align(sound, 3).size)
     }
 
+    @Test fun `motion starts with the first picture, at the speed the picture plays at`() {
+        val turns = listOf(Measured(1_000, 1f, 0f, 0f), Measured(1_001_000, 3f, 0f, 0f), Measured(6_001_000, 5f, -1f, 0.5f))
+        val pushes = listOf(Measured(3_501_000, 0f, 9.80665f, 0f))
+        val back = pictureAxes(90, front = false)
+        val log = motionLog(turns, pushes, startNs = 501_000, stretch = 1.002, readoutMs = 8.4321, back, "OPPO", "CPH,2841")!!
+        val lines = log.lines()
+        assertEquals(
+            listOf(
+                "GYROFLOW IMU LOG", "version,1.3", "id,CPH 2841", "orientation,XYZ", "note,UltraCam", "vendor,OPPO", "frame_readout_time,8.432", "frame_readout_direction,0",
+                "tscale,0.000001", "gscale,1", "ascale,1", "t,gx,gy,gz,ax,ay,az",
+            ),
+            lines.take(12),
+        )
+        // Halfway between the first two measurements, then every one after that.
+        assertEquals(listOf("0,2.00000,0.00000,0.00000,0.0000,1.0000,0.0000", "501,3.00000,0.00000,0.00000,0.0000,1.0000,0.0000", "5511,5.00000,-1.00000,0.50000,0.0000,1.0000,0.0000", ""), lines.drop(12))
+        assertEquals(499 > log.indexOf("t,gx"), true) // Gyroflow looks for it only there
+        assertEquals(log, motionFrom(log, 0.0))
+        assertEquals(lines.take(12) + listOf("0,3.00000,0.00000,0.00000,0.0000,1.0000,0.0000", "4511,5.00000,-1.00000,0.50000,0.0000,1.0000,0.0000", ""), motionFrom(log, 0.001).lines())
+        assertEquals(true, "orientation,Xyz\n" in motionLog(turns, emptyList(), 501_000, 1.0, 0.0, pictureAxes(270, front = true), "OPPO", "CPH2841")!!)
+        assertEquals(null, motionLog(emptyList(), pushes, 501_000, 1.0, 0.0, back, "OPPO", "CPH2841"))
+    }
+
     @Test fun `peak reads signed little-endian samples`() {
         // Left and right by themselves, and nothing of what was read earlier.
         assertEquals(listOf(0.5f, 1f), peaks(ShortBuffer.wrap(shortArrayOf(100, Short.MIN_VALUE, -0x4000, 7, 0x7FFF, 0x7FFF)), 4))
@@ -193,6 +216,13 @@ class RawTest {
                 forward = matrix(7012, 1011, 1619, 2812, 7911, -723, 201, -2911, 10_961), shading = shading,
             )
             File(target, "$name.header").writeBytes(dngHeader(clip, frame))
+        }
+        // For check_ucraw2mov.py: what real clips say, with the maker's measurements only and with the camera's own matrix.
+        val vignette = Shading(17, 13, FloatArray(17 * 13 * 4) { i -> 1 + ((i / 4 % 17 - 8) * (i / 4 % 17 - 8) + (i / 68 - 6) * (i / 68 - 6)) / 100f * (1 + i % 4 / 3 * 0.1f) })
+        val film = ClipInfo(640, 360, 24, orientation(90), cfaPattern(3), "Maker", "Model 1", "2026:12:23 22:45:01", listOf(daylight, tungsten), 14, 480)
+        for ((name, forward) in listOf("film_measured" to null, "film_forward" to matrix(7012, 1011, 1619, 2812, 7911, -723, 201, -2911, 10_961))) {
+            val frame = FrameInfo(0, FloatArray(4) { 1024f }, 16383, intArrayOf(512, 1000, 1, 1, 640, 1000), lift = 4f, iso = 400, exposureNs = 8_333_333, forward = forward, shading = vignette, noise = 2e-4 to 2e-7)
+            File(target, "$name.header").writeBytes(dngHeader(film, frame))
         }
         // A frame whose capture result never came must still open.
         val bare = ClipInfo(100, 60, 24, 1, cfaPattern(3), "Maker", "Model 1", "2026:12:23 22:45:01", listOf(daylight))

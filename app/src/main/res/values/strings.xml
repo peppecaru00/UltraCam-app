@@ -77,6 +77,7 @@
     <string name="codec_ucraw">UCRAW</string>
     <string name="quality">Quality</string>
     <string name="lossless">Lossless</string>
+    <string name="dense">Dense</string>
     <string name="fine">Fine</string>
     <string name="small">Small</string>
     <string name="curve">Curve</string>

@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -38,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -60,14 +62,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -83,6 +85,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -172,98 +175,63 @@ internal fun LensCaps.offers(sheet: Sheet, pro: Boolean) = when (sheet) {
 private val SHEET_CORNER = 34.dp
 private val NOTHING = GenericShape { _, _ -> }
 
-/** The glass of the [Sheets] that open out of [door]. It has no place while none of them is open. */
+/** The glass of the [Sheets] that open out of [door]: it melts out of that key and back into it. */
 @Stable
-internal class SheetGlass(val door: Door) {
-    private val risen = Animatable(0f)
+internal class SheetGlass(val door: Door, density: Density) {
+    /** Where the key is, or will be when this has become it again. */
+    var home by mutableStateOf(Rect.Zero)
+    val pour = Pour(SHEET_CORNER, density) { home }.also { door.pour = it }
 
     /** Goes to 0 when something else opens before this has become the key again. */
     val seen = Animatable(1f)
 
-    /** Whether it is still so large that the keys can't come back. */
-    val covers get() = pane.place.let { it != null && it.height > 2 * door.place.height }
+    /** Whether it is still so large that the keys can't come back. The small pill for focus never is. */
+    val covers get() = pour.there.value > 0.7f && (pour.goal?.height ?: 0f) > 2 * home.height
 
     /** Whether it goes instead of becoming the key again. */
     var leaves = false
 
-    /** Early glass and long glass: only at the key it lies down. */
-    val pane = Pane(SHEET_CORNER, there = { seen.value * if (leaves) risen.value else 1f }, lifted = { risen.value * (2 - risen.value) })
-
-    /** Takes the place of the glass that the key has, exactly as that looks at the moment. */
-    suspend fun take() {
-        if (pane.at == null) {
-            risen.snapTo(1 - sqrt(1 - (door.pane?.lifted?.invoke() ?: 0f).coerceIn(0f, 1f)))
-            seen.snapTo(door.pane?.there?.invoke() ?: 1f)
-            pane.at = Animatable(door.place, Rect.VectorConverter)
-        }
-        door.given = true
-    }
-
-    /** Not in the caller's own [scope]: what is stopped from there would lose its speed, and here it only gets another goal. */
-    fun go(to: Rect, open: Boolean, scope: CoroutineScope) = listOf(
-        scope.launch { risen.animateTo(if (open) 1f else 0f, Motion.smooth()) },
-        scope.launch { pane.at?.animateTo(to, if (open) liquid else closing) },
-        scope.launch { if (open) seen.animateTo(1f, Motion.away()) },
-    )
-
-    fun giveBack() {
-        pane.at = null
-        door.given = false
-    }
+    val pane = pour.pane({ door.pane?.touched?.invoke() ?: 0f }, { door.pane?.lifted?.invoke() ?: 0f }, { seen.value * if (leaves) pour.there.value.coerceIn(0f, 1f) else 1f })
 }
 
 /**
- * One piece of glass for everything that opens out of one key. It takes over that of the key, flows from the shape of one sheet into that of
- * the next, and ends as the key again, which is at [home] then, or goes when something else opens meanwhile, [aside] from this. What is on a
- * sheet grows with the glass, because it gets [content]'s modifier.
+ * One piece of glass for everything that opens out of one key. It pours out of that, flows from the shape of one sheet into that of the next, and ends as the
+ * key again, which is at [home] then, or goes when something else opens meanwhile, [aside] from this. What is on a sheet grows with the glass, because it gets
+ * [content]'s modifier.
  */
 @Composable
 internal fun Sheets(open: Sheet, aside: Boolean, home: Rect, moving: SheetGlass, content: @Composable BoxScope.(Sheet, Modifier) -> Unit) {
     val current by rememberUpdatedState(open)
     val scope = rememberCoroutineScope()
-    var goal by remember { mutableStateOf<Rect?>(null) }
+    val pour = moving.pour
     val closed = open == Sheet.NONE
-    LaunchedEffect(closed, goal, home.takeIf { closed }) {
-        val to = goal
-        if (closed) {
-            goal = null
-            if (moving.pane.at == null) return@LaunchedEffect
-            moving.go(home, false, scope).joinAll()
-            delay(APPEARING_MS) // until the key is back below it
-            moving.giveBack()
-        } else if (to != null) {
-            moving.take()
-            moving.go(to, true, scope)
-        }
-    }
+    SideEffect { moving.home = home }
+    // Not in the effect's own scope: what is stopped from there would lose its speed, and here it only gets another goal.
+    LaunchedEffect(closed) { if (!closed || pour.there.value > 0f) scope.launch { pour.run(!closed) } }
     LaunchedEffect(aside) { moving.seen.animateTo(if (aside) 0f else 1f, Motion.away()) }
     GlassPane(moving.pane)
     Changing(open, Modifier.fillMaxSize(), key = { if (it.dial) "dial" else it.name }) { sheet, there ->
         var place by remember { mutableStateOf(Rect.Zero) }
+        // What the drop itself brings comes and goes with that, and what follows on it by itself.
+        var first by remember { mutableStateOf(pour.there.value < 0.5f) }
+        SideEffect { if (current != sheet && current != Sheet.NONE) first = false }
+        fun shown() = if (first) 1f else seen(there.value)
         Box(Modifier.fillMaxSize()) {
             if (sheet != Sheet.NONE) content(
                 sheet,
                 Modifier
                     .onGloballyPositioned {
                         place = it.place()
-                        if (current != Sheet.NONE && current.name == sheet.name) goal = place
+                        if (current != Sheet.NONE && current.name == sheet.name) pour.put(place, scope)
                     }
-                    .drawWithContent {
-                        val shown = moving.pane.place?.translate(-place.topLeft) ?: return@drawWithContent
-                        clipRect(shown.left, shown.top, shown.right, shown.bottom) { this@drawWithContent.drawContent() }
-                    }
+                    // A finger on a dial turns it, wherever it goes.
+                    .then(if (sheet.dial) Modifier else Modifier.pulls(pour))
                     .graphicsLayer {
                         // Nobody sees it any more, and a tap is meant for the key below it.
-                        clip = current != sheet && seen(there.value) == 0f && !moving.covers
+                        clip = current != sheet && pour.written.value * shown() == 0f
                         if (clip) shape = NOTHING
-                        val shown = moving.pane.place ?: return@graphicsLayer
-                        if (place.width > 0) scaleX = shown.width / place.width
-                        scaleY = scaleX
-                        transformOrigin = TransformOrigin(0f, 0f)
-                        translationX = shown.left - place.left
-                        translationY = shown.top - place.top
                     }
-                    .appearing(there)
+                    .poured(pour, { place }, ::shown)
                     // What goes changes nothing any more.
                     .pointerInput(sheet) { awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { if (current != sheet) it.consume() } } }
                     // Only outside of it a tap closes.
@@ -327,19 +295,21 @@ internal fun LookSheet(
     val line = rememberScrollState()
     val side = INSET - CHOICE_SIDE
     val before = with(LocalDensity.current) { side.toPx() }
+    val end = before - with(LocalDensity.current) { CHOICE_GROWS.toPx() }
+    SideEffect { drop.seen = { (line.value - before + end)..(line.value - before + line.viewportSize - end) } }
     // The chosen one is in the middle, so that the next ones are seen on both sides.
     val place = drop.places[all.indexOf(look)]
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(place, line.viewportSize) {
         val to = before + (place ?: return@LaunchedEffect).center.x - line.viewportSize / 2
-        if (shown) line.animateScrollTo(to.roundToInt()) else line.scrollTo(to.roundToInt())
+        if (shown) line.animateScrollTo(to.roundToInt(), swing(GLIDES)) else line.scrollTo(to.roundToInt())
         shown = true
     }
     // So is one that was refused, with why above it.
     var refused by remember { mutableIntStateOf(-1) }
     shelf.refused?.let { refused = all.indexOf(it) }
     val there = drop.places[refused].takeIf { shelf.refused != null }
-    LaunchedEffect(there) { if (there != null) line.animateScrollTo((before + there.center.x - line.viewportSize / 2).roundToInt()) }
+    LaunchedEffect(there) { if (there != null) line.animateScrollTo((before + there.center.x - line.viewportSize / 2).roundToInt(), swing(GLIDES)) }
     Box {
         Row(
             Modifier.fillMaxWidth().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
@@ -354,7 +324,8 @@ internal fun LookSheet(
             all.forEachIndexed { i, name ->
                 Cell(
                     if (name == LOOK_NONE) stringResource(R.string.look_none) else name, drop.lights(i),
-                    Modifier.selectable(name == look, possible, Role.RadioButton) { shelf.choose(name) }, (possible || name == look) && !shelf.refuses(name),
+                    // One name alone would fill the line. The gallery has all of it.
+                    Modifier.widthIn(max = 168.dp).selectable(name == look, possible, Role.RadioButton) { shelf.choose(name) }, (possible || name == look) && !shelf.refuses(name),
                 ) { drop.put(i, it, CHOICE_LIES) }
             }
         }
@@ -391,8 +362,11 @@ internal val focusModes = listOf(
 internal fun focusMode(settings: CameraSettings, caps: LensCaps) = caps.area.takeIf { settings.focus == null }
 
 @Composable
-internal fun FocusSheet(mode: FocusArea?, angle: State<Float>, modifier: Modifier, onSelect: (FocusArea?) -> Unit) = Row(modifier.padding(horizontal = 10.dp), Arrangement.SpaceEvenly) {
-    for ((choice, name, icon) in focusModes) Named(choice == mode, stringResource(name), icon, angle, Modifier.size(60.dp, FOCUS_CHOICE)) { onSelect(choice) }
+internal fun FocusSheet(mode: FocusArea?, angle: State<Float>, modifier: Modifier, onSelect: (FocusArea?) -> Unit) {
+    val gliding = rememberGliding()
+    Row(modifier.glides(gliding).padding(horizontal = 10.dp), Arrangement.SpaceEvenly) {
+        for ((choice, name, icon) in focusModes) Named(choice == mode, stringResource(name), icon, angle, gliding, Modifier.size(60.dp, FOCUS_CHOICE)) { onSelect(choice) }
+    }
 }
 
 internal val FOCUS_CHOICE = 54.dp
@@ -400,7 +374,7 @@ internal val FOCUS_CHOICE = 54.dp
 /** The distance to focus on under a needle, from one side of the screen to the other. */
 @Composable
 internal fun FocusScale(focus: Float, caps: LensCaps, angle: State<Float>, modifier: Modifier, update: ((CameraSettings) -> CameraSettings) -> Unit) =
-    Box(modifier.fillMaxWidth().height(FOCUS_SCALE).glass(WHEEL_CORNER, flat = true).padding(bottom = 3.dp)) {
+    ScalePane(modifier) {
         // Not snapped: with a long lens the sharp distance is almost always between two clicks.
         Scale(
             stringResource(R.string.focus), remember(caps.nearestFocus) { focusStops(caps.nearestFocus) }, focus.toDouble(), manual = true, snap = false, angle,
@@ -410,6 +384,29 @@ internal fun FocusScale(focus: Float, caps: LensCaps, angle: State<Float>, modif
 
 internal val FOCUS_SCALE = 64.dp
 
+/** What a scale lies on: glass for as long as a finger is there, whatever that does. */
+@Composable
+private fun ScalePane(modifier: Modifier, content: @Composable BoxScope.() -> Unit) {
+    val touches = remember { MutableInteractionSource() }
+    val touched = touches.swelling()
+    Box(
+        modifier.fillMaxWidth().height(FOCUS_SCALE).pointerInput(touches) {
+            awaitEachGesture {
+                val press = PressInteraction.Press(awaitFirstDown(requireUnconsumed = false).position)
+                touches.tryEmit(press)
+                try {
+                    do {
+                        val down = awaitPointerEvent().changes.any { it.pressed }
+                    } while (down)
+                } finally {
+                    touches.tryEmit(PressInteraction.Release(press))
+                }
+            }
+        }.glass(WHEEL_CORNER, touched, flat = true).swells(touched, 0.02f).padding(bottom = 3.dp),
+        content = content,
+    )
+}
+
 /** The curve then takes all of the height, but as a squircle and not as half a circle. */
 private val WHEEL_CORNER = 20.dp
 
@@ -417,8 +414,8 @@ private val WHEEL_CORNER = 20.dp
 @Composable
 internal fun ZoomScale(zoom: Zoom, angle: State<Float>, modifier: Modifier, onZoom: (Float) -> Unit) {
     val here = rememberUpdatedState(zoom.mm)
-    Box(
-        modifier.fillMaxWidth().height(FOCUS_SCALE).glass(WHEEL_CORNER, flat = true).padding(bottom = 3.dp).pointerInput(onZoom) {
+    ScalePane(
+        modifier.pointerInput(onZoom) {
             awaitEachGesture {
                 awaitFirstDown(requireUnconsumed = false)
                 onZoom(here.value)
@@ -447,27 +444,30 @@ internal fun ControlsSheet(
 ) {
     val on = stringResource(R.string.on)
     val off = stringResource(R.string.off)
+    val scroll = rememberScrollState()
+    // On a menu that is too high for the screen a finger scrolls instead.
+    val gliding = rememberGliding { scroll.maxValue == 0 }
     val tiles = buildList<@Composable (Modifier) -> Unit> {
         if (caps.hasLook) add { place ->
             Tile(
-                stringResource(R.string.lut), if (settings.look == LOOK_NONE) stringResource(R.string.look_none) else settings.look, settings.look != LOOK_REC709, place,
+                stringResource(R.string.lut), if (settings.look == LOOK_NONE) stringResource(R.string.look_none) else settings.look, settings.look != LOOK_REC709, gliding, place,
                 onClick = { onOpen(Sheet.LOOK) },
             ) { colour -> Icon(painterResource(R.drawable.gl_look), colour, null, Modifier.size(25.dp)) }
         }
         if (caps.hasTorch) add { place ->
             Tile(
-                stringResource(R.string.torch), if (settings.torch) on else off, settings.torch, place, Role.Switch,
+                stringResource(R.string.torch), if (settings.torch) on else off, settings.torch, gliding, place, Role.Switch,
                 onClick = { update { it.copy(torch = !it.torch) } },
             ) { colour -> Icon(painterResource(R.drawable.gl_torch), colour, null, Modifier.size(25.dp)) }
         }
         for ((aid, name, icon) in aids) if (settings.pro || aid !in SHADED_AIDS) add { place ->
             val value = aid in settings.aids
-            Tile(stringResource(name), if (value) on else off, value, place, Role.Switch, onClick = { update { it.toggled(aid) } }) { colour ->
+            Tile(stringResource(name), if (value) on else off, value, gliding, place, Role.Switch, onClick = { update { it.toggled(aid) } }) { colour ->
                 if (icon == null) FalseColourIcon(value, Modifier.size(24.dp)) else Icon(painterResource(icon), colour, null, Modifier.size(25.dp))
             }
         }
     }
-    Column(modifier.widthIn(max = 480.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = INSET, bottom = INSET - TILE_GAP)) {
+    Column(modifier.widthIn(max = 480.dp).fillMaxWidth().glides(gliding).verticalScroll(scroll).padding(top = INSET, bottom = INSET - TILE_GAP)) {
         // The outer keys are as far from the edges as the texts of the lines below.
         for (line in tiles.chunked(4)) Row(Modifier.fillMaxWidth().padding(start = INSET, end = INSET, bottom = TILE_GAP), Arrangement.SpaceBetween) {
             for (tile in line) tile(Modifier.width(TILE))
@@ -495,13 +495,14 @@ private val aids = listOf(
 
 @Composable
 private fun Tile(
-    name: String, value: String, on: Boolean, modifier: Modifier, role: Role = Role.Button, enabled: Boolean = true, onClick: () -> Unit,
+    name: String, value: String, on: Boolean, gliding: Gliding, modifier: Modifier, role: Role = Role.Button, enabled: Boolean = true, onClick: () -> Unit,
     face: @Composable (ColorProducer) -> Unit,
 ) {
     val touches = remember { MutableInteractionSource() }
     val touched = touches.swelling()
+    val disc = remember { arrayOf<LayoutCoordinates?>(null) }
     Box(
-        modifier.clickable(touches, null, enabled, role = role, onClick = onClick)
+        modifier.glide(gliding, name, 0.dp, onClick, disc).clickable(touches, null, enabled, role = role, onClick = onClick)
             .clearAndSetSemantics {
                 contentDescription = name
                 stateDescription = value
@@ -510,10 +511,7 @@ private fun Tile(
     ) {
         Column(Modifier.align(Alignment.Center), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
             Box(
-                Modifier.size(TILE).graphicsLayer {
-                    scaleX = 1 + 0.08f * touched.value
-                    scaleY = scaleX
-                }.drawBehind {
+                Modifier.onPlaced { disc[0] = it }.size(TILE).swells(touched, 0.08f).drawBehind {
                     drawCircle(Color.Black, alpha = 0.38f)
                     drawCircle(Color.White, alpha = 0.16f * touched.value.coerceIn(0f, 1f))
                 },
@@ -564,7 +562,8 @@ private fun dials(settings: CameraSettings, caps: LensCaps, now: State<CameraSta
 @Composable
 internal fun ValueStrip(settings: CameraSettings, caps: LensCaps, now: State<CameraState>, angle: State<Float>, aside: Boolean, door: Door, modifier: Modifier, onOpen: (Sheet) -> Unit) {
     val touches = remember { MutableInteractionSource() }
-    Row(modifier.widthIn(max = 480.dp).glass(touched = touches.swelling(), flat = true, door = door).padding(horizontal = Space.s)) {
+    val touched = touches.swelling()
+    Row(modifier.widthIn(max = 480.dp).glass(touched = touched, flat = true, door = door).swells(touched, 0.02f).padding(horizontal = Space.s)) {
         // Below each other the values would be far apart, and reach under the messages.
         for (dial in dials(settings, caps, now)) key(dial.sheet) {
             DialValue(dial, angle, (if (aside) Modifier.width(56.dp) else Modifier.weight(1f)).height(46.dp).clickable(touches, null, role = Role.Button) { onOpen(dial.sheet) })
@@ -792,16 +791,19 @@ private fun KelvinDial(settings: CameraSettings, range: IntRange, angle: State<F
 }
 
 @Composable
-private fun WhiteBalances(selected: WhiteBalance, kelvin: Boolean, angle: State<Float>, onSelect: (WhiteBalance) -> Unit) = Row(Modifier.fillMaxSize()) {
-    for ((choice, name, icon) in whiteBalances) if (kelvin || choice != WhiteBalance.KELVIN) {
-        Named(choice == selected, stringResource(name), icon, angle, Modifier.weight(1f).fillMaxHeight()) { onSelect(choice) }
+private fun WhiteBalances(selected: WhiteBalance, kelvin: Boolean, angle: State<Float>, onSelect: (WhiteBalance) -> Unit) {
+    val gliding = rememberGliding()
+    Row(Modifier.fillMaxSize().glides(gliding)) {
+        for ((choice, name, icon) in whiteBalances) if (kelvin || choice != WhiteBalance.KELVIN) {
+            Named(choice == selected, stringResource(name), icon, angle, gliding, Modifier.weight(1f).fillMaxHeight()) { onSelect(choice) }
+        }
     }
 }
 
 /** One of several to choose from, with its name below. */
 @Composable
-private fun Named(on: Boolean, name: String, icon: Int, angle: State<Float>, modifier: Modifier, onSelect: () -> Unit) =
-    Box(modifier.selectable(on, remember { MutableInteractionSource() }, null, role = Role.RadioButton, onClick = onSelect)) {
+private fun Named(on: Boolean, name: String, icon: Int, angle: State<Float>, gliding: Gliding, modifier: Modifier, onSelect: () -> Unit) =
+    Box(modifier.glide(gliding, name, 3.dp, onSelect).selectable(on, remember { MutableInteractionSource() }, null, role = Role.RadioButton, onClick = onSelect)) {
         val colour = fading(if (on) Hand else Engraved)
         Column(Modifier.upright(angle), Arrangement.spacedBy(5.dp), Alignment.CenterHorizontally) {
             Icon(painterResource(icon), colour, null, Modifier.size(26.dp))

@@ -50,8 +50,6 @@ val Body = Color.Black
 val Band = Color(0xB8000000)
 val Engraved = Color.White
 
-/** What glass looks like over black, for panels with nothing behind them to show. */
-val Slab = Color(0xFF1C1C1E)
 val Faint = Color(0xFFC6CAD2)
 
 /**

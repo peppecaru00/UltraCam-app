@@ -1,9 +1,13 @@
-// The part of OpenCL 3.0 that developer.cpp uses. The NDK has neither its headers nor a library to link with.
+// The part of OpenCL 3.0 that developer.cpp uses. The NDK has neither its headers nor a library to link with, and so for a PC it is the same.
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <dlfcn.h>
+#endif
 #include <type_traits>
 
 struct _cl_platform_id; struct _cl_device_id; struct _cl_context; struct _cl_command_queue; struct _cl_mem; struct _cl_program;
@@ -24,7 +28,7 @@ struct ImageDesc { Uint type; size_t width, height, depth, arraySize, rowPitch, 
 
 constexpr Flags kGpu = 1 << 2, kReadWrite = 1 << 0, kWriteOnly = 1 << 1, kReadOnly = 1 << 2, kUseHostPointer = 1 << 3, kAllocateHostPointer = 1 << 4, kCopyHostPointer = 1 << 5;
 constexpr Flags kMapRead = 1 << 0;
-constexpr Uint kDeviceExtensions = 0x1030, kDriverVersion = 0x102D, kBinarySizes = 0x1165, kBinaries = 0x1166, kBuildLog = 0x1183, kR = 0x10B0, kRg = 0x10B2, kRgba = 0x10B5, kUnorm8 = 0x10D2, kUnorm16 = 0x10D3, kHalf = 0x10DD, kFloat = 0x10DE, kImage2d = 0x10F1, kImage3d = 0x10F2;
+constexpr Uint kDeviceExtensions = 0x1030, kDriverVersion = 0x102D, kDeviceVersion = 0x102F, kSharesMemory = 0x1035, kBinarySizes = 0x1165, kBinaries = 0x1166, kBuildLog = 0x1183, kR = 0x10B0, kRg = 0x10B2, kRgba = 0x10B5, kUnorm8 = 0x10D2, kUnorm16 = 0x10D3, kHalf = 0x10DD, kFloat = 0x10DE, kImage2d = 0x10F1, kImage3d = 0x10F2;
 constexpr intptr_t kContextPerfHint = 0x40C2, kPerfHintHigh = 0x40C3; // cl_qcom_perf_hint
 constexpr intptr_t kContextPriorityHint = 0x40C9, kPriorityLow = 0x40CC; // cl_qcom_priority_hint
 
@@ -66,7 +70,12 @@ struct Library {
     Int (*clFinish)(Queue);
 
     bool load() {
+#ifdef _WIN32
+        const HMODULE library = LoadLibraryA("OpenCL.dll");
+        const auto dlsym = [](HMODULE from, const char *name) { return reinterpret_cast<void *>(GetProcAddress(from, name)); };
+#else
         void *library = dlopen("libOpenCL.so", RTLD_NOW);
+#endif
         const auto find = [&](auto &function, const char *name) {
             return library && (function = reinterpret_cast<std::decay_t<decltype(function)>>(dlsym(library, name)));
         };
