@@ -407,7 +407,7 @@ private val LENS = """
         float steep = up * up * up;
         float2 bend = away * bezel * 1.7 * lifted * steep / sqrt(1.6 - 0.9 * steep * steep);
         half3 c = behind.eval(p - bend).rgb;
-        if (up > 0) c.rb = half2(behind.eval(p - bend * 0.92).r, behind.eval(p - bend * 1.08).b);
+        if (up > 0) c.rb = half2(behind.eval(p - bend * 0.86).r, behind.eval(p - bend * 1.14).b);
         half light = dot(c, half3(0.2126, 0.7152, 0.0722));
         // It keeps the light and the colour of the picture, in a menu as in a key, measured on the bars of iOS: only what is dark gets lighter, and what is bright
         // so dark that white can be read on it.

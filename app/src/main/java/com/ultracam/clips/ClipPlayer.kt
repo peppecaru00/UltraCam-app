@@ -167,6 +167,10 @@ private class ClipPlayer(private val context: Context, private val source: Pictu
             if (value) Choreographer.getInstance().postFrameCallback(everyRefresh) else showNow()
         }
 
+    override var muted
+        get() = clock.volume == 0f
+        set(on) { clock.volume = if (on) 0f else 1f }
+
     override fun seekTo(positionMs: Long) {
         clock.seekTo(positionMs)
         showNow()

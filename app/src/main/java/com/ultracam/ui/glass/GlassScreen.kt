@@ -895,19 +895,10 @@ private fun Modes(pro: Boolean, enabled: Boolean, drop: Drop, bar: Held, onPro: 
     val cell = DpSize(100.dp, BAR)
     val touches = remember { MutableInteractionSource() }
     val glass = LocalGlass.current
-    val density = LocalDensity.current
     Row(
         Modifier.drop(
             drop, { enabled }, { onPro(it == 1) }, atOnce = true,
-            scene = {
-                // The row is drawn larger while it is touched, but what is below it is not. By the density from outside: that of a recording asks itself for it without end.
-                scale(1 / density.swell(size, drop.lifted.coerceAtLeast(0f))) {
-                    translate(-drop.corner.x, -drop.corner.y) {
-                        translate(glass.picture.left, glass.picture.top) { drawLayer(glass.behind) }
-                        bar.pane?.again?.invoke(this)
-                    }
-                }
-            },
+            scene = { with(drop) { around(glass, bar.pane?.again) } },
         ) { place, rests -> thumb(place, rests) },
     ) {
         for (mode in listOf(false, true)) Box(

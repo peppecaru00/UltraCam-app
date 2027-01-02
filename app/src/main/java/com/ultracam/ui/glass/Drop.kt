@@ -27,14 +27,18 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
@@ -60,8 +64,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** So calmly a drop goes along a row that slides itself, in seconds as in [swing]. The row goes the same way, or one would run after the other. */
-internal const val GLIDES = 0.6f
+/** So a drop goes along a row that slides itself, in seconds as in [swing]. The row goes the same way, or one would run after the other. It is there as soon as any other drop. */
+internal const val GLIDES = 0.35f
 
 /** Around a row, for a drop that is larger than what it lies on. */
 private val ROOM = 28.dp
@@ -98,7 +102,7 @@ internal class Drop(private val scope: CoroutineScope, private var chosen: Int, 
     internal val places = mutableStateMapOf<Int, Rect>()
     internal var row: LayoutCoordinates? = null
 
-    /** From the corner of the window to that of the row. */
+    /** From the corner of the window to that of the row. What shows the window is drawn again when it changes. */
     internal var corner by mutableStateOf(Offset.Zero)
     private val centre = Animatable(Offset.Zero, Offset.VectorConverter)
     private val size = Animatable(Size.Zero, Size.VectorConverter)
@@ -138,6 +142,24 @@ internal class Drop(private val scope: CoroutineScope, private var chosen: Int, 
     fun swell(wide: Float) = if (full) swell(wide, with(density) { grow.toPx() }) else SWELL
 
     fun window() = place?.translate(corner)
+
+    /** Draws the piece of [glass] that the row is on, with the picture around it. */
+    internal fun on(glass: Glass): (DrawScope.() -> Unit)? {
+        val row = row?.takeIf { it.isAttached } ?: return null
+        val middle = row.findRootCoordinates().localPositionOf(row, (place ?: return null).center)
+        val again = glass.panes.lastOrNull { it.there() > 0 && it.place?.contains(middle) == true }?.again ?: return null
+        return { around(glass, again) }
+    }
+
+    /** The row may be turned, or larger while it is touched. */
+    internal fun DrawScope.around(glass: Glass, again: (DrawScope.() -> Unit)?) {
+        val row = row?.takeIf { it.isAttached && corner.isSpecified } ?: return
+        val window = Matrix().also { row.transformFrom(row.findRootCoordinates(), it) }
+        withTransform({ transform(window) }) {
+            translate(glass.picture.left, glass.picture.top) { drawLayer(glass.behind) }
+            again?.invoke(this)
+        }
+    }
 
     /** [i] is at [at], and the flat drop on it [inset] smaller. */
     fun put(i: Int, at: LayoutCoordinates, inset: Dp) {
@@ -262,13 +284,14 @@ internal fun rememberDrop(selected: Int, many: Int, grow: Dp): Drop {
 /**
  * On the row that [drop] is in, below what is written there. It can be dragged to all that are [possible]. With [atOnce] it also comes to a finger that only
  * touches, which is nothing for a row that is scrolled. In one that [slides] sideways itself it only goes to what is tapped. [rest] draws it flat, with as much of it as is asked for. A row on a [Glass] has a [Pane] for the
- * glass itself, which bends the picture, and no [body] here. With a [scene] the drop also bends that: it draws what the row lies on and what is around it.
+ * glass itself, which bends the picture, and no [body] here. Any other drop also bends the [scene], what the row lies on and what is around it: the glass it is on, if nothing else is said.
  */
 @Composable
 internal fun Modifier.drop(
     drop: Drop, possible: (Int) -> Boolean, onSelect: (Int) -> Unit, atOnce: Boolean = false, body: Boolean = true, slides: Boolean = false, scene: (DrawScope.() -> Unit)? = null, rest: DrawScope.(Rect, Float) -> Unit,
 ): Modifier {
     val context = LocalGraphicsContext.current
+    val glass = LocalGlass.current
     val haptics = LocalHapticFeedback.current
     val can by rememberUpdatedState(possible)
     val select by rememberUpdatedState(onSelect)
@@ -316,11 +339,12 @@ internal fun Modifier.drop(
         val room = ROOM.roundToPx()
         val all = IntSize(ceil(size.width).toInt() + 2 * room, ceil(size.height).toInt() + 2 * room)
         val corner = bend(place.minDimension / 2, place.size)
-        if (scene != null) {
+        val on = scene ?: if (body && !glass.plain) drop.on(glass) else null
+        if (on != null) {
             val row = size
             ground.record(all) {
                 drawRect(Body)
-                translate(room.toFloat(), room.toFloat()) { inset(0f, 0f, size.width - row.width, size.height - row.height) { scene() } }
+                translate(room.toFloat(), room.toFloat()) { inset(0f, 0f, size.width - row.width, size.height - row.height) { on() } }
             }
             sight.setFloatUniform("middle", place.center.x + room, place.center.y + room)
             sight.setFloatUniform("extent", place.width / 2, place.height / 2)
@@ -342,7 +366,7 @@ internal fun Modifier.drop(
         shader.setFloatUniform("swell", drop.swell(place.width))
         shader.setFloatUniform("bends", drop.bezel)
         shader.setFloatUniform("body", if (body) 1f else 0f)
-        shader.setFloatUniform("fill", if (body && scene == null) 1f else 0f)
+        shader.setFloatUniform("fill", if (body && on == null) 1f else 0f)
         shader.setFloatUniform("dp", 1.dp.toPx())
         shader.setFloatUniform("chosen", Hand.red, Hand.green, Hand.blue)
         lens.renderEffect = RenderEffect.createRuntimeShaderEffect(shader, "written").asComposeRenderEffect()
@@ -418,8 +442,8 @@ private const val DROP = """
         float2 at = middle + (p - middle) / (1 + swell * lifted);
         half4 red = written.eval(at - bend * 0.86), green = written.eval(at - bend), blue = written.eval(at - bend * 1.14);
         half4 c = half4(red.r, green.g, blue.b, green.a);
-        // The writing that isn't chosen is grey, at 0.78 of white.
-        half3 ink = min(half3(most(red), most(green), most(blue)) / 0.78, half3(1));
+        // The writing that isn't chosen is grey, at 0.78 of white. What glows under a finger is at 0.18 and no writing.
+        half3 ink = clamp((half3(most(red), most(green), most(blue)) - 0.18) / 0.6, 0, 1);
         // Where only one colour of it is, that is light and hides nothing. Nothing dark behind it is seen, nor what would be mirrored in the outermost edge.
         c = mix(c, half4(ink * half3(chosen), ink.g), min(2 * lifted, 1)) * mix(1, smoothstep(0, mix(-1.5, -9, away.y * away.y) * dp, d), lifted);
 

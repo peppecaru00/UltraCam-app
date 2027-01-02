@@ -439,15 +439,16 @@ class Window {
         clip.chosen.go(clip.on ? 1 : 0, SNAPPY);
         const float chosen = live(clip.chosen);
         c.alpha *= there;
-        c.fill(place, faded(FAINT, 0.12f));
-        if (const float seen = pictureOf(clip); seen > 0) c.image(clip.picture.Get(), place, 0, seen);
+        constexpr float corner = 14; // as on the phone
+        c.fill(place, corner, faded(FAINT, 0.12f));
+        if (const float seen = pictureOf(clip); seen > 0) c.image(clip.picture.Get(), place, corner, seen);
         if (clip.read && !clip.good) c.icon(WARNING, place.moved(0, -8).middle(24, 24), FAINT);
         const Box foot{place.x, place.bottom() - 34.3f, place.w, 34.3f};
-        c.shade(foot, faded(BODY, 0), faded(BODY, 0.7f));
+        c.shade(foot, faded(BODY, 0), faded(BODY, 0.7f), place, corner);
         const float length = clip.length.empty() ? 0 : c.measure(clip.length, Style::NARROW).w, y = foot.y + 16;
         c.text(c.shortened(clip.format, Style::NARROW, place.w - 20 - length), Style::NARROW, place.x + 6, y, ENGRAVED);
         if (length) c.text(clip.length, Style::NARROW, place.right() - 6 - length, y, ENGRAVED);
-        if (chosen > 0) c.fill(place, faded(ENGRAVED, 0.25f * std::min(chosen, 1.0f)));
+        if (chosen > 0) c.fill(place, corner, faded(ENGRAVED, 0.25f * std::min(chosen, 1.0f)));
         if (const float marks = springs["marks"].value; marks > 0) {
             const Box mark{place.right() - 30, place.y + 6, 24, 24};
             const float size = 24 * (0.6f + 0.4f * chosen);
@@ -456,7 +457,7 @@ class Window {
             c.icon(CHECK, mark.middle(size * 0.75f, size * 0.75f), faded(BODY, marks * std::clamp(chosen, 0.0f, 1.0f)));
         }
         const Touched &t = touch(id);
-        c.fill(place.inset(2), 24, faded(ENGRAVED, std::max(t.light.value, 0.18f * t.swell.value)));
+        c.fill(place.inset(2), corner - 2, faded(ENGRAVED, std::max(t.light.value, 0.18f * t.swell.value)));
         c.alpha = before;
         keys.push_back({id, clip.file.filename().wstring() + L", " + clip.format + (clip.length.empty() ? L"" : L", " + clip.length), place, ROLE_SYSTEM_CHECKBUTTON, [&clip] { clip.on = !clip.on; }, true, clip.on, false, "clips"});
     }
@@ -475,19 +476,20 @@ class Window {
         const float from = scrolled("clips", gridHeight - room.h);
         there("marks", !those.empty());
         c.onGlass(1, [&] {
-            const int columns = std::max(int((room.w + 2) / 152), 1); // as on the phone
-            const float cell = (room.w - 2 * float(columns - 1)) / float(columns), line = c.measure(L"T", Style::VALUE).h;
+            constexpr float gap = 4; // as on the phone, also at the sides
+            const int columns = std::max(int((room.w - gap) / (150 + gap)), 1);
+            const float cell = (room.w - gap * float(columns + 1)) / float(columns), line = c.measure(L"T", Style::VALUE).h;
             float y = HEADER - from;
             for (size_t i = 0; i < clips.size();) {
                 const uint64_t day = clips[i]->taken / 1000000;
                 c.text(dayName(day), Style::VALUE, EDGE, y + 16, ENGRAVED);
-                y += 16 + line + 4 + 2;
+                y += 16 + line + 4 + gap;
                 std::vector<float> ends(size_t(columns), y);
                 for (; i < clips.size() && clips[i]->taken / 1000000 == day; i++) {
                     // Each keeps its shape and goes where the most room is.
                     const auto end = std::min_element(ends.begin(), ends.end());
-                    const Box place{float(end - ends.begin()) * (cell + 2), *end, cell, cell * clips[i]->tall()};
-                    *end = place.bottom() + 2;
+                    const Box place{gap + float(end - ends.begin()) * (cell + gap), *end, cell, cell * clips[i]->tall()};
+                    *end = place.bottom() + gap;
                     if (place.bottom() > 0 && place.y < room.h) clipCell(*clips[i], place);
                     // Only the keyboard gets there, and brings it into view.
                     else keys.push_back({"clip " + text(clips[i]->file), clips[i]->file.filename().wstring(), place, ROLE_SYSTEM_CHECKBUTTON, [clip = clips[i].get()] { clip->on = !clip->on; }, true, clips[i]->on, false, "clips"});

@@ -571,13 +571,14 @@ public:
     void fill(Box b, float corner, Colour c) { if (b.w > 0 && b.h > 0) draw->FillGeometry(squircle(b, corner).Get(), paint(c)); }
     void circle(Box b, Colour c) { draw->FillEllipse({{b.middleX(), b.middleY()}, b.w / 2, b.h / 2}, paint(c)); }
 
-    /** From [above] to [below]. */
-    void shade(Box b, Colour above, Colour below) {
+    /** From [above] to [below], in what has the shape [in] with these corners, if that is given. */
+    void shade(Box b, Colour above, Colour below, Box in = {}, float corner = 0) {
         const D2D1_GRADIENT_STOP stops[] = {{0, {above.r, above.g, above.b, above.a * alpha}}, {1, {below.r, below.g, below.b, below.a * alpha}}};
         ComPtr<ID2D1GradientStopCollection> colours;
         ComPtr<ID2D1LinearGradientBrush> falls;
         if (FAILED(draw->CreateGradientStopCollection(stops, 2, &colours)) || FAILED(draw->CreateLinearGradientBrush({{b.x, b.y}, {b.x, b.bottom()}}, colours.Get(), &falls))) return;
-        draw->FillRectangle({b.x, b.y, b.right(), b.bottom()}, falls.Get());
+        if (corner > 0) draw->FillGeometry(squircle(in, corner).Get(), falls.Get());
+        else draw->FillRectangle({b.x, b.y, b.right(), b.bottom()}, falls.Get());
     }
 
     void icon(int id, Box b, Colour c) {
@@ -686,7 +687,7 @@ float4 lens(float4 at : SV_Position) : SV_Target {
     float steep = up * up * up;
     float2 bends = away * bezel * 1.7 * lifted * steep / sqrt(1.6 - 0.9 * steep * steep);
     float3 c = eval(p - bends).rgb;
-    if (up > 0) c.rb = float2(eval(p - bends * 0.92).r, eval(p - bends * 1.08).b);
+    if (up > 0) c.rb = float2(eval(p - bends * 0.86).r, eval(p - bends * 1.14).b);
     float light = dot(c, float3(0.2126, 0.7152, 0.0722));
     const float tone = 0.13 + 0.93 * light - 0.56 * light * light;
     c = max(tone + (c - light) * min(tone / max(light, 0.1), 1.6), 0);
@@ -723,7 +724,7 @@ float4 drop(float4 at : SV_Position) : SV_Target {
     float steep = up * up * up;
     float2 bends = away * thick * lifted * steep / sqrt(1.6 - 0.9 * steep * steep);
     float2 q = middle + (p - middle) / (1 + 0.12 * lifted);
-    float4 red = eval(q - bends * 0.94), green = eval(q - bends), blue = eval(q - bends * 1.06);
+    float4 red = eval(q - bends * 0.86), green = eval(q - bends), blue = eval(q - bends * 1.14);
     float4 c = float4(red.r, green.g, blue.b, green.a);
     float3 ink = min(float3(most(red.rgb), most(green.rgb), most(blue.rgb)) / 0.78, 1);
     c = lerp(c, float4(ink * chosen, ink.g), min(2 * lifted, 1)) * lerp(1, smoothstep(0, -5 * dp, d), lifted);

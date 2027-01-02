@@ -19,8 +19,13 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,13 +42,13 @@ import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -67,19 +72,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.ContentScale
@@ -93,10 +105,16 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -104,6 +122,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
@@ -124,7 +143,6 @@ import com.ultracam.look.LOGS
 import com.ultracam.look.Luts
 import com.ultracam.look.Source
 import com.ultracam.ui.glass.Door
-import com.ultracam.ui.glass.GlassKey
 import com.ultracam.ui.glass.LocalGlass
 import com.ultracam.ui.glass.LocalTouches
 import com.ultracam.ui.glass.Motion
@@ -139,15 +157,19 @@ import com.ultracam.ui.glass.Swap
 import com.ultracam.ui.glass.clearOfCamera
 import com.ultracam.ui.glass.closing
 import com.ultracam.ui.glass.dimmed
+import com.ultracam.ui.glass.glass
 import com.ultracam.ui.glass.liquid
 import com.ultracam.ui.glass.place
 import com.ultracam.ui.glass.rememberGlass
 import com.ultracam.ui.glass.swelling
+import com.ultracam.ui.glass.swells
 import com.ultracam.ui.glass.swing
 import java.io.IOException
+import java.text.DecimalFormatSymbols
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -162,14 +184,18 @@ private val SWIPE = 56.dp
 /** A timeline that has less than this gets a line of its own. */
 private val SHORTEST = 260.dp
 
+/** The timeline as measured in Apple's Photos: as high as a key, and higher while a finger moves it, where the keys on it give way to the times. */
+private val GROWN = 70.dp
+private const val HOLD_MS = 80L
+
 private enum class Side { DETAILS, LOOK, EXPORT }
 
 /** What the gallery remembers: the look clips are shown with and the last export. */
 fun galleryChoices(context: Context) = context.getSharedPreferences("gallery", Context.MODE_PRIVATE)!!
 
 /**
- * One clip of [clips] in the whole window, with controls that a tap shows and that go away by themselves while it plays. A
- * double tap magnifies. It is as much [there] as its picture has grown out of its place in the grid, [home], into which it goes back when it [leaves].
+ * One clip of [clips] in the whole window, with controls that a tap shows and that go away by themselves while it plays. Two
+ * fingers or a double tap magnify. It is as much [there] as its picture has grown out of its place in the grid, [home], into which it goes back when it [leaves].
  * The question before [onDelete] comes out of the key that is [bin]. [onHdr] tells whether its picture is one that no glass can show.
  */
 @Composable
@@ -195,6 +221,9 @@ fun ViewerScreen(
     var side by remember { mutableStateOf<Side?>(null) }
     var touches by remember { mutableIntStateOf(0) }
     var scrubbing by remember { mutableStateOf(false) }
+    // While a finger holds the timeline there is nothing else.
+    var alone by remember { mutableStateOf(false) }
+    var muted by remember { mutableStateOf(false) }
     BackHandler(!leaves, onClose)
     BackHandler(!leaves && side != null) { side = null }
 
@@ -218,6 +247,7 @@ fun ViewerScreen(
                     if (opened == null) opened = MoviePlayback(context, clip)
                     val now = opened ?: return@withLock
                     now.seekTo(positionMs)
+                    now.muted = muted
                     now.playing = playing
                     playback = now
                     while (true) {
@@ -226,7 +256,8 @@ fun ViewerScreen(
                             playing = now.playing
                         }
                         if (now.durationMs > 0) durationMs = now.durationMs
-                        delay(50)
+                        // As smooth as the screen. Only what is drawn follows it.
+                        if (playing && !scrubbing) withFrameMillis {} else delay(50)
                     }
                 } catch (e: IOException) {
                     problem = e.message
@@ -286,8 +317,8 @@ fun ViewerScreen(
         onDispose { view.keepScreenOn = false }
     }
     val controlsMs = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(CONTROLS_MS, containsControls = true) ?: CONTROLS_MS
-    LaunchedEffect(shown, runs, scrubbing, side, touches) {
-        if (shown && runs && !scrubbing && side == null) {
+    LaunchedEffect(shown, runs, scrubbing, alone, side, touches) {
+        if (shown && runs && !scrubbing && !alone && side == null) {
             delay(controlsMs)
             shown = false
         }
@@ -314,21 +345,29 @@ fun ViewerScreen(
             )
         }
     }
-    val timeline = @Composable {
-        Timeline(positionMs, durationMs, trimMs.takeIf { panel == Side.EXPORT }, onScrub = {
-            if (!scrubbing) playback?.scrub(true)
-            scrubbing = true
-            positionMs = it
-            playback?.seekTo(it)
-        }) {
-            playback?.scrub(false)
-            scrubbing = false
-        }
+    val onScrub = { it: Long ->
+        if (!scrubbing) playback?.scrub(true)
+        scrubbing = true
+        positionMs = it
+        playback?.seekTo(it)
+        Unit
+    }
+    val onScrubbed = {
+        if (scrubbing) playback?.scrub(false)
+        scrubbing = false
     }
     val onPlay = {
         touches++
         playing = !playing
         playback?.playing = playing
+    }
+    val timeline = @Composable {
+        val marks = trimMs.takeIf { panel == Side.EXPORT }
+        if (GLASS) Scrubber({ positionMs }, durationMs, marks, playing, playback != null, muted, alone, { alone = it }, onScrub, onScrubbed, onPlay) {
+            touches++
+            muted = !muted
+            playback?.muted = muted
+        } else Timeline(positionMs, durationMs, marks, onScrub, onScrubbed)
     }
     val room = remember { mutableStateOf(IntSize.Zero) }
     val opened = animateFloatAsState(if (panel != null) 1f else 0f, if (panel != null) swing(0.4f, 0.18f) else swing(0.36f), label = "panel")
@@ -351,9 +390,18 @@ fun ViewerScreen(
                 Shown(panel == null && shown, Modifier.align(Alignment.TopCenter)) {
                     Row(Modifier.fillMaxWidth().clearOfCamera().padding(horizontal = Space.l, vertical = Space.s), Arrangement.spacedBy(Space.m), Alignment.CenterVertically) {
                         RoundKey(R.drawable.gl_back, stringResource(R.string.close), onClick = onClose)
+                        val previous = stringResource(R.string.previous_clip)
+                        val next = stringResource(R.string.next_clip)
                         Box(Modifier.weight(1f), Alignment.Center) {
                             Pill {
-                                Swap(clip.name, at = Alignment.Center) { Text(it, Modifier.padding(horizontal = Space.l).semantics { heading() }, style = Type.format, overflow = TextOverflow.MiddleEllipsis, maxLines = 1) }
+                                Swap(clip.name, at = Alignment.Center) { Text(it, Modifier.padding(horizontal = Space.l).semantics {
+                                    heading()
+                                    // With the eyes one swipes over the picture.
+                                    customActions = listOfNotNull(
+                                        CustomAccessibilityAction(previous) { go(-1); true }.takeIf { panel != Side.EXPORT && at > 0 },
+                                        CustomAccessibilityAction(next) { go(1); true }.takeIf { panel != Side.EXPORT && at < clips.lastIndex },
+                                    )
+                                }, style = Type.format, overflow = TextOverflow.MiddleEllipsis, maxLines = 1) }
                             }
                         }
                         Spacer(Modifier.size(KEY_SIZE))
@@ -372,45 +420,21 @@ fun ViewerScreen(
                         Column(
                             place.clearOfCamera(right = !beside).padding(start = Space.l, end = Space.l, bottom = if (aside) Space.l else Space.xl), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally,
                         ) {
-                            Shown(log && all, Modifier.align(Alignment.End)) {
-                                val name = stringResource(R.string.look)
-                                val none = stringResource(R.string.look_none)
-                                GlassKey(name, { side = Side.LOOK }) {
-                                    Row(Modifier.widthIn(max = 200.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-                                        Icon(painterResource(R.drawable.gl_look), null, Modifier.size(20.dp))
-                                        Swap(if (look == LOOK_NONE) none else look) { Text(it, style = Type.format, overflow = TextOverflow.MiddleEllipsis, maxLines = 1) }
-                                    }
-                                }
-                            }
                             Console {
-                                Pill {
-                                    if (clip.kind == ClipKind.CINEMADNG) Text(stringResource(R.string.cinemadng_opens), Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.s), textAlign = TextAlign.Center)
-                                    else timeline()
+                                if (clip.kind == ClipKind.CINEMADNG) Pill { Text(stringResource(R.string.cinemadng_opens), Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.s), textAlign = TextAlign.Center) }
+                                else timeline()
+                                // They keep their places while the timeline is alone.
+                                val keys = @Composable { content: @Composable RowScope.() -> Unit ->
+                                    Box { Shown(all) { Shown(!alone, stays = true, leaves = swing(0.2f), comes = Motion.away()) { Pill(content = content) } } }
                                 }
-                                // The box stays when what is in it is gone.
-                                Box {
-                                    Shown(all) {
-                                        Pill {
-                                            IconButton(R.drawable.gl_info, stringResource(R.string.details)) { side = Side.DETAILS }
-                                            IconButton(R.drawable.gl_share, stringResource(R.string.share), onClick = onShare)
-                                        }
-                                    }
+                                keys { IconButton(R.drawable.gl_share, stringResource(R.string.share), onClick = onShare) }
+                                keys {
+                                    val apart = Modifier.width(54.dp)
+                                    if (log) IconButton(R.drawable.gl_look, stringResource(R.string.look), apart) { side = Side.LOOK }
+                                    IconButton(R.drawable.gl_info, stringResource(R.string.details), apart) { side = Side.DETAILS }
+                                    if (exports) IconButton(R.drawable.gl_export, stringResource(R.string.export), apart) { side = Side.EXPORT }
                                 }
-                                Pill {
-                                    IconButton(R.drawable.gl_previous, stringResource(R.string.previous_clip), enabled = panel != Side.EXPORT && at > 0) { go(-1) }
-                                    if (clip.kind != ClipKind.CINEMADNG) IconButton(
-                                        if (playing) R.drawable.gl_pause else R.drawable.gl_play, stringResource(if (playing) R.string.pause else R.string.play), enabled = playback != null, onClick = onPlay,
-                                    )
-                                    IconButton(R.drawable.gl_next, stringResource(R.string.next_clip), enabled = panel != Side.EXPORT && at < clips.lastIndex) { go(1) }
-                                }
-                                Box {
-                                    Shown(all) {
-                                        Pill {
-                                            if (exports) IconButton(R.drawable.gl_export, stringResource(R.string.export)) { side = Side.EXPORT }
-                                            IconButton(R.drawable.gl_delete, stringResource(R.string.delete), Modifier.onGloballyPositioned { bin.place = it.place() }, onClick = onDelete)
-                                        }
-                                    }
-                                }
+                                keys { IconButton(R.drawable.gl_delete, stringResource(R.string.delete), Modifier.onGloballyPositioned { bin.place = it.place() }, onClick = onDelete) }
                             }
                         }
                     }
@@ -454,7 +478,7 @@ fun ViewerScreen(
                 Side.DETAILS -> Panel({}, { side = null }, Modifier) { Details(clip, details) }
                 Side.LOOK -> Panel({ AddLut(shelf) }, { side = null }, Modifier, shelf.problem, shelf::forgetProblem) { Looks(look, luts, shelf) }
                 Side.EXPORT -> ExportPanel(Modifier, { onExport(it.copy(trimMs = trimMs)) }, { side = null }, logs = setOf(clip.log).takeIf { clip.kind == ClipKind.MOVIE }, look = look, onLook = onLook) {
-                    Trim(trimMs, positionMs, durationMs) { trimMs = it }
+                    Trim(trimMs, { positionMs }, durationMs) { trimMs = it }
                 }
             }
         }
@@ -499,24 +523,30 @@ private fun Halves(there: State<Float>, opened: State<Float>, side: Side?, room:
 
 /**
  * The timeline and the keys on the left, in the middle and on the right. The keys are below the timeline, or with the phone on its side on one line with it,
- * which leaves more of the picture free.
+ * which leaves more of the picture free. There a timeline that grows does so upwards.
  */
 @Composable
 private fun Console(parts: @Composable () -> Unit) = Layout(parts, Modifier.fillMaxWidth()) { all, room ->
-    val apart = 10.dp.roundToPx()
     val (left, middle, right) = all.drop(1).map { it.measure(Constraints()) }
+    val apart = if (middle.width > 0) 10.dp.roundToPx() else 0
     val rest = room.maxWidth - left.width - middle.width - right.width - 3 * apart
     val beside = rest >= SHORTEST.roundToPx()
     val line = all[0].measure(Constraints.fixedWidth(if (beside) rest else room.maxWidth))
-    val top = if (beside) 0 else line.height + apart
-    val height = maxOf(line.height, top + middle.height)
+    val keys = maxOf(left.height, middle.height, right.height)
+    val height = if (beside) maxOf(line.height, keys) else line.height + if (keys > 0) 38.dp.roundToPx() + keys else 0
     layout(room.maxWidth, height) {
-        val high = (top + height - middle.height) / 2
-        left.place(0, high)
-        middle.place(if (beside) left.width + apart else (room.maxWidth - middle.width) / 2, high)
-        right.place(room.maxWidth - right.width, high)
-        line.place(if (beside) left.width + middle.width + 2 * apart else 0, if (beside) (height - line.height) / 2 else 0)
+        line.place(if (beside) left.width + apart else 0, if (beside) height - line.height else 0)
+        left.place(0, height - left.height)
+        middle.place(if (beside) left.width + line.width + 2 * apart else (room.maxWidth - middle.width) / 2, height - middle.height)
+        right.place(room.maxWidth - right.width, height - right.height)
     }
+}
+
+/** How much larger a pinch makes the picture that asks for [much]: freely from 1 to [most], and beyond that it gives way less and less. */
+internal fun pinched(much: Float, most: Float) = when {
+    much < 1 -> much.pow(0.35f)
+    much > most -> most * (much / most).pow(0.25f)
+    else -> much
 }
 
 @Composable
@@ -536,23 +566,30 @@ private fun Picture(
     val width = movie?.size?.run { width * pixelWidthHeightRatio } ?: details?.width?.toFloat() ?: 16f
     val height = movie?.size?.height?.toFloat() ?: details?.height?.toFloat() ?: 9f
     val fit = min(constraints.maxWidth / width, constraints.maxHeight / height)
-    // One pixel of the clip on one of the screen, to judge the focus; more for clips that have hardly more than the screen.
-    val near = maxOf(1f, 2 * fit)
+    // How many times as large as it fits. One pixel of the clip on one of the screen, to judge the focus; more for clips that have hardly more than the screen.
+    val near = maxOf(1 / fit, 2f)
+    // 200 %: two pixels of the screen for one of the clip, each way.
+    val most = maxOf(2 / fit, near)
     val scope = rememberCoroutineScope()
-    var zoomed by remember(clip.file) { mutableStateOf(false) }
+    val big = remember(clip.file) { Animatable(1f) }
+    val zoomed by remember(big) { derivedStateOf { big.value > 1.001f } }
     // From the middle; while nothing is magnified, a finger moves it to the side.
     val pan = remember(clip.file) { Animatable(Offset.Zero, Offset.VectorConverter) }
-    val reach = Offset(((width * near - constraints.maxWidth) / 2).coerceAtLeast(0f), ((height * near - constraints.maxHeight) / 2).coerceAtLeast(0f))
-    fun panned(to: Offset) = Offset(to.x.coerceIn(-reach.x, reach.x), to.y.coerceIn(-reach.y, reach.y))
+    fun panned(to: Offset, big: Float): Offset {
+        val x = ((width * fit * big - constraints.maxWidth) / 2).coerceAtLeast(0f)
+        val y = ((height * fit * big - constraints.maxHeight) / 2).coerceAtLeast(0f)
+        return Offset(to.x.coerceIn(-x, x), to.y.coerceIn(-y, y))
+    }
 
-    // Where it stands, and where it is seen on its way there from somewhere else or with another size.
-    val scale = if (zoomed) near else fit
-    val stands = Rect(Offset(constraints.maxWidth - width * scale, constraints.maxHeight - height * scale) / 2f, Size(width * scale, height * scale))
+    // Where it stands while nothing is magnified, and where it is seen on its way there from somewhere else or with another size.
+    val stands = Rect(Offset(constraints.maxWidth - width * fit, constraints.maxHeight - height * fit) / 2f, Size(width * fit, height * fit))
     val seen = remember(clip.file) { Animatable(home().takeIf { there.value < 1 } ?: stands, Rect.VectorConverter) }
     LaunchedEffect(stands, leaves) {
         val goal = if (leaves) home() ?: stands else stands
         scope.launch { seen.animateTo(goal, if (leaves) closing else liquid) }
-        if (leaves) scope.launch { pan.animateTo(Offset.Zero, Motion.smooth()) }
+        val now = if (leaves) 1f else big.value.coerceAtMost(most)
+        if (now != big.value) scope.launch { big.animateTo(now, Motion.smooth()) }
+        if (leaves || now > 1) scope.launch { pan.animateTo(panned(pan.value, now), Motion.smooth()) }
     }
 
     val tap by rememberUpdatedState(onTap)
@@ -560,52 +597,92 @@ private fun Picture(
     Box(
         Modifier
             .fillMaxSize()
-            .pointerInput(clip.file, near, fit) {
+            .pointerInput(clip.file, fit, constraints) {
                 detectTapGestures(
                     onDoubleTap = {
-                        zoomed = !zoomed
+                        val to = if (zoomed) 1f else near
                         // What was tapped stays under the finger.
-                        val to = if (zoomed) panned((it - Offset(size.width / 2f, size.height / 2f)) * (1 - near / fit)) else Offset.Zero
-                        scope.launch { pan.animateTo(to, Motion.snappy()) }
+                        val at = panned((it - Offset(size.width / 2f, size.height / 2f)) * (1 - to), to)
+                        scope.launch { big.animateTo(to, Motion.smooth()) }
+                        scope.launch { pan.animateTo(at, Motion.smooth()) }
                     },
                     onTap = { tap() },
                 )
             }
-            .pointerInput(clip.file, near, fit) {
-                val speed = VelocityTracker()
-                fun let() {
-                    val pushed = speed.calculateVelocity()
-                    if (!zoomed) {
-                        if (abs(pan.value.x) > SWIPE.toPx()) swipe(if (pan.value.x < 0) 1 else -1)
+            .pointerInput(clip.file, fit, constraints) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    val speed = VelocityTracker()
+                    var fingers = 1
+                    var moves = false
+                    var pinches = false
+                    var way = Offset.Zero
+                    var much = 1f
+                    var at = Offset.Zero
+                    do {
+                        val event = awaitPointerEvent()
+                        val down = event.changes.filter { it.pressed }
+                        if (down.size != fingers) speed.resetTracking()
+                        fingers = down.size
+                        val by = event.calculatePan()
+                        way += by
+                        if (!moves && (fingers > 1 || way.getDistance() > viewConfiguration.touchSlop)) {
+                            moves = true
+                            much = big.value
+                            at = pan.value
+                        } else if (moves && fingers > 0) {
+                            if (fingers == 1) speed.addPointerInputChange(down[0])
+                            if (pinches || much > 1) {
+                                // What is between the fingers stays there.
+                                val before = pinched(much, most)
+                                much *= event.calculateZoom()
+                                val now = pinched(much, most)
+                                val middle = event.calculateCentroid(useCurrent = false).takeIf { it.isSpecified }?.minus(Offset(size.width / 2f, size.height / 2f)) ?: Offset.Zero
+                                at = panned(middle + by - (middle - at) * (now / before), now)
+                                scope.launch { big.snapTo(now) }
+                            } else at = Offset(at.x + by.x, 0f)
+                            val to = at
+                            scope.launch { pan.snapTo(to) }
+                        }
+                        if (fingers > 1) pinches = true
+                        if (moves) event.changes.forEach { it.consume() }
+                    } while (fingers > 0)
+                    if (!moves) return@awaitEachGesture
+                    val now = much.coerceIn(1f, most)
+                    if (now > 1.02f) {
+                        val pushed = speed.calculateVelocity()
+                        scope.launch { big.animateTo(now, Motion.smooth()) }
+                        scope.launch { pan.animateTo(panned(at + Offset(ranOn(pushed.x), ranOn(pushed.y)), now), swing(RUN_SECONDS), Offset(pushed.x, pushed.y)) }
+                    } else {
+                        if (!pinches && abs(at.x) > SWIPE.toPx()) swipe(if (at.x < 0) 1 else -1)
+                        scope.launch { big.animateTo(1f, Motion.smooth()) }
                         scope.launch { pan.animateTo(Offset.Zero, Motion.smooth()) }
-                    } else scope.launch {
-                        pan.animateTo(panned(pan.value + Offset(ranOn(pushed.x), ranOn(pushed.y))), swing(RUN_SECONDS), Offset(pushed.x, pushed.y))
                     }
-                }
-                detectDragGestures({ speed.resetTracking() }, { let() }, { let() }) { change, by ->
-                    speed.addPointerInputChange(change)
-                    val to = if (zoomed) panned(pan.value + by) else Offset(pan.value.x + by.x, 0f)
-                    scope.launch { pan.snapTo(to) }
                 }
             },
         Alignment.Center,
     ) {
-        val place = with(LocalDensity.current) { Modifier.requiredSize(stands.width.toDp(), stands.height.toDp()) }
+        // Magnified it has all its pixels, and what goes beyond only stretches them, which needs no more memory.
+        val sharp = if (zoomed) fit * near else fit
+        val place = with(LocalDensity.current) { Modifier.requiredSize((width * sharp).toDp(), (height * sharp).toDp()) }
         Box(
             place.graphicsLayer {
                 val now = seen.value
-                scaleX = max(now.width / size.width, now.height / size.height)
+                scaleX = big.value * max(now.width / size.width, now.height / size.height)
                 scaleY = scaleX
                 translationX = now.center.x - stands.center.x + pan.value.x
                 translationY = now.center.y - stands.center.y + pan.value.y
                 alpha = solid(there.value)
             }.drawWithContent {
-                // A cell shows only the middle of it.
+                // A cell may show only the middle of it.
                 val now = seen.value
                 val part = max(now.width / size.width, now.height / size.height)
                 val aside = (size.width - now.width / part) / 2
                 val above = (size.height - now.height / part) / 2
-                clipRect(aside, above, size.width - aside, size.height - above) { this@drawWithContent.drawContent() }
+                // Its corners are those of the cell as long as it is not there.
+                val corner = if (GLASS) CELL_CORNER.toPx() * (1 - there.value).coerceIn(0f, 1f) / part else 0f
+                if (corner < 0.5f) clipRect(aside, above, size.width - aside, size.height - above) { this@drawWithContent.drawContent() }
+                else clipPath(squircle(Rect(aside, above, size.width - aside, size.height - above), corner)) { this@drawWithContent.drawContent() }
             },
         ) {
             if (movie != null) Movie(movie, look, luts, Modifier.fillMaxSize())
@@ -640,11 +717,99 @@ private fun Movie(movie: MoviePlayback, look: String, luts: Luts, modifier: Modi
     }
 }
 
+/**
+ * Play, how far the clip is and its sound, on one piece of glass as in Apple's Photos. Under a finger the bar gets thicker; then the glass grows and the times
+ * take the place of the keys, and this is [alone]. The bar goes as far as the finger does, from wherever that touched it.
+ */
+@Composable
+private fun Scrubber(
+    positionMs: () -> Long, durationMs: Long, trimMs: LongRange?, playing: Boolean, ready: Boolean, muted: Boolean, alone: Boolean, onAlone: (Boolean) -> Unit,
+    onScrub: (Long) -> Unit, onScrubbed: () -> Unit, onPlay: () -> Unit, onMute: () -> Unit,
+) {
+    val length = durationMs.coerceAtLeast(1)
+    var held by remember { mutableStateOf(false) }
+    LaunchedEffect(held) {
+        if (held) delay(HOLD_MS)
+        onAlone(held)
+    }
+    val thick = animateFloatAsState(if (held) 1f else 0f, swing(0.2f), label = "thick")
+    val grown = animateFloatAsState(if (alone) 1f else 0f, if (alone) swing(0.4f, 0.1f) else swing(0.36f), label = "grown")
+    val scrub by rememberUpdatedState(onScrub)
+    val scrubbed by rememberUpdatedState(onScrubbed)
+    val now by rememberUpdatedState(positionMs)
+    val touches = remember { MutableInteractionSource() }
+    val touched = touches.swelling()
+    CompositionLocalProvider(LocalTouches provides touches) {
+        Box(
+            Modifier.fillMaxWidth().layout { measurable, room ->
+                val it = measurable.measure(Constraints.fixed(room.maxWidth, lerp(KEY_SIZE, GROWN, grown.value).roundToPx()))
+                layout(it.width, it.height) { it.place(0, 0) }
+            }.glass(touched = touched, panel = true).swells(touched, 0.02f).drawBehind {
+                val inset = lerp(KEY_SIZE, INSET, grown.value).toPx()
+                val high = lerp(7.5.dp, 15.dp, thick.value).toPx()
+                val middle = size.height - KEY_SIZE.toPx() / 2
+                val bar = Rect(inset, middle - high / 2, size.width - inset, middle + high / 2)
+                clipPath(Path().apply { addRoundRect(RoundRect(bar, CornerRadius(high / 2))) }) {
+                    drawRect(Engraved, bar.topLeft, bar.size, alpha = 0.38f)
+                    drawRect(Engraved, bar.topLeft, Size(bar.width * (now() / length.toFloat()).coerceIn(0f, 1f), high), alpha = 0.95f)
+                }
+                if (trimMs != null) for (ms in listOf(trimMs.first, trimMs.last)) {
+                    val wide = 3.dp.toPx()
+                    drawRoundRect(Hand, Offset(bar.left + bar.width * ms / length - wide / 2, bar.top - 5.dp.toPx()), Size(wide, high + 10.dp.toPx()), CornerRadius(wide / 2))
+                }
+            },
+        ) {
+            val keys = Modifier.padding(2.dp).graphicsLayer { alpha = (1 - 2 * grown.value).coerceIn(0f, 1f) }
+            IconButton(if (playing) R.drawable.gl_pause else R.drawable.gl_play, stringResource(if (playing) R.string.pause else R.string.play), keys.align(Alignment.TopStart), ready, onPlay)
+            IconButton(if (muted) R.drawable.gl_muted else R.drawable.gl_speaker, stringResource(if (muted) R.string.unmute else R.string.mute), keys.align(Alignment.TopEnd), ready, onMute)
+            val times by remember { derivedStateOf { grown.value > 0.5f } }
+            if (times) Row(
+                Modifier.fillMaxWidth().height(KEY_SIZE).padding(horizontal = INSET).graphicsLayer { alpha = (2 * grown.value - 1).coerceIn(0f, 1f) }.clearAndSetSemantics {},
+                Arrangement.SpaceBetween, Alignment.CenterVertically,
+            ) {
+                Text(formatTimer(now()) + DecimalFormatSymbols.getInstance().decimalSeparator + "%02d".format(now() / 10 % 100), style = Type.format)
+                Text(formatTimer(durationMs - now()), style = Type.format)
+            }
+            val seconds by remember { derivedStateOf { now() / 1000 } }
+            val name = stringResource(R.string.position)
+            val spoken = stringResource(R.string.position_of, formatTimer(seconds * 1000), formatTimer(durationMs))
+            Spacer(Modifier.fillMaxSize().padding(horizontal = KEY_SIZE).semantics {
+                contentDescription = name
+                stateDescription = spoken
+                progressBarRangeInfo = ProgressBarRangeInfo(seconds * 1000f, 0f..length.toFloat())
+                setProgress {
+                    scrub(it.toLong().coerceIn(0, length))
+                    scrubbed()
+                    true
+                }
+            }.pointerInput(ready, length) {
+                if (ready) awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    held = true
+                    var at = now().toFloat()
+                    try {
+                        drag(down.id) {
+                            val wide = size.width + 2 * (KEY_SIZE - INSET).toPx() * grown.value
+                            at = (at + it.positionChange().x / wide * length).coerceIn(0f, length.toFloat())
+                            it.consume()
+                            scrub(at.toLong())
+                        }
+                    } finally {
+                        held = false
+                        scrubbed()
+                    }
+                }
+            })
+        }
+    }
+}
+
 @Composable
 private fun Timeline(positionMs: Long, durationMs: Long, trimMs: LongRange?, onScrub: (Long) -> Unit, onScrubbed: () -> Unit) = Row(
     Modifier.padding(horizontal = Space.l), Arrangement.spacedBy(Space.m), Alignment.CenterVertically,
 ) {
-    Text(formatTimer(positionMs), style = if (GLASS) Type.format else Type.value)
+    Text(formatTimer(positionMs), style = Type.value)
     val name = stringResource(R.string.position)
     val spoken = stringResource(R.string.position_of, formatTimer(positionMs), formatTimer(durationMs))
     PlainSlider(
@@ -658,7 +823,7 @@ private fun Timeline(positionMs: Long, durationMs: Long, trimMs: LongRange?, onS
         },
         onDone = onScrubbed,
     )
-    Text(formatTimer(durationMs), style = if (GLASS) Type.format else Type.value)
+    Text(formatTimer(durationMs), style = Type.value)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

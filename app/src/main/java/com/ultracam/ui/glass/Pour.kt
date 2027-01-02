@@ -263,7 +263,7 @@ internal fun Modifier.poured(drop: Pour, place: () -> Rect?, seen: () -> Float =
     }
 }
 
-/** What is written in a drop, bent at its edge as its glass bends the picture. */
+/** What is written in a drop, bent at its edge as its glass bends the picture, each colour by a little more than the one before. */
 private const val INK = """
     uniform shader written;
     uniform float2 middle;
@@ -282,7 +282,9 @@ private const val INK = """
         if (up <= 0) return written.eval(p);
         float2 away = normalize(float2(rim(p + float2(1, 0)) - rim(p - float2(1, 0)), rim(p + float2(0, 1)) - rim(p - float2(0, 1))) + 1e-5);
         float steep = up * up * up;
-        return written.eval(p - away * bezel * 1.7 * much * steep / sqrt(1.6 - 0.9 * steep * steep));
+        float2 bend = away * bezel * 1.7 * much * steep / sqrt(1.6 - 0.9 * steep * steep);
+        half4 red = written.eval(p - bend * 0.86), green = written.eval(p - bend), blue = written.eval(p - bend * 1.14);
+        return half4(red.r, green.g, blue.b, max(red.a, max(green.a, blue.a)));
     }
 """
 

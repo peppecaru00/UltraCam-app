@@ -15,6 +15,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
@@ -22,8 +23,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -46,6 +52,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -55,6 +62,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
@@ -62,11 +70,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -82,6 +95,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toOffset
 import androidx.compose.ui.unit.toSize
+import androidx.core.content.edit
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ultracam.R
@@ -113,11 +127,24 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
+import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val CELL_WIDTH = 150.dp
+/** The least width of a cell, in the sizes that a pinch goes through: upright four, three, two and one beside each other. */
+internal val CELL_WIDTHS = listOf(75.dp, 105.dp, 150.dp, 300.dp)
+private const val USUAL = 2
+private val GAP = 4.dp
+internal val CELL_CORNER = 14.dp
+
+/** From so wide on a picture needs more pixels than [PICTURE_PX]. */
+private val LARGE = 260.dp
+
+/** In a narrower one there is no room for more than the length. */
+private val NARROW = 100.dp
 private const val PICTURE_PX = 540
 private val Unlit = Faint.copy(alpha = 0.12f)
 
@@ -389,6 +416,21 @@ fun <T> cellOf(clip: T, days: Map<LocalDate, List<T>>, before: Int): Int? {
     return null
 }
 
+/**
+ * The size that cells of [widths] have after the one at [size] was pinched to [zoom] times that, and the zoom that is then left: both make up for each other, so
+ * nothing jumps under the fingers. It changes a little past the middle, or it would go back and forth there.
+ */
+internal fun pinchedCells(size: Int, zoom: Float, widths: List<Float>): Pair<Int, Float> {
+    var now = size
+    var left = zoom
+    while (now < widths.lastIndex && left > (widths[now + 1] / widths[now]).pow(0.6f)) left *= widths[now] / widths[++now]
+    while (now > 0 && left < (widths[now - 1] / widths[now]).pow(0.6f)) left *= widths[now] / widths[--now]
+    return now to left
+}
+
+/** What was under the fingers at [y] when they chose another [size], [part] of its height down. */
+private class Kept(val size: Int, val clip: String, val part: Float, val y: Float)
+
 /** Where the cell of [clip] is, or null when it is scrolled away. */
 private fun LazyStaggeredGridState.placeOf(clip: Clip): Rect? = layoutInfo.visibleItemsInfo.find { it.key == clip.file.toString() }?.let {
     Rect(it.offset.toOffset() - Offset(0f, layoutInfo.viewportStartOffset.toFloat()), it.size.toSize())
@@ -400,19 +442,91 @@ private fun ClipGrid(
     first: (@Composable () -> Unit)? = null, room: PaddingValues = PaddingValues(), seen: (Clip) -> Float,
 ) {
     val side = if (GLASS) besideCamera() else 0.dp
-    val gap = if (GLASS) 2.dp else Space.xs
-    LazyVerticalStaggeredGrid(StaggeredGridCells.Adaptive(CELL_WIDTH), Modifier.fillMaxSize(), state, room, verticalItemSpacing = gap, horizontalArrangement = Arrangement.spacedBy(gap)) {
-        if (first != null) item("first", span = StaggeredGridItemSpan.FullLine) { first() }
-        for ((day, those) in days) {
-            item(day.toString(), "day", StaggeredGridItemSpan.FullLine) {
-                Text(
-                    dayName(day, those.first().takenMs), Modifier.animateItem().padding(start = side + Space.l, top = Space.l, bottom = Space.xs).semantics { heading() },
-                    color = if (GLASS) Engraved else Faint, style = if (GLASS) Type.value else Type.format,
-                )
+    val context = LocalContext.current
+    val choices = remember { galleryChoices(context) }
+    var size by remember { mutableIntStateOf(choices.getInt("size", USUAL).coerceIn(CELL_WIDTHS.indices)) }
+    val zoom = remember { Animatable(1f) }
+    var pinching by remember { mutableStateOf(false) }
+    var at by remember { mutableStateOf(Offset.Zero) }
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val gap = with(LocalDensity.current) { GAP.toPx() }
+        val wide = constraints.maxWidth - 2 * gap
+        val columns = with(LocalDensity.current) { CELL_WIDTHS.map { ((wide + gap) / (it.toPx() + gap)).toInt().coerceAtLeast(1) } }
+        val widths = columns.map { (wide + gap) / it - gap }
+        // What was under the fingers stays there when a pinch changes the columns.
+        val kept = remember { arrayOfNulls<Kept>(1) }
+        SideEffect {
+            val keep = kept[0]?.takeIf { it.size == size } ?: return@SideEffect
+            kept[0] = null
+            val clip = days.values.firstNotNullOfOrNull { those -> those.find { it.file.toString() == keep.clip } } ?: return@SideEffect
+            val index = cellOf(clip, days, if (first == null) 0 else 1) ?: return@SideEffect
+            state.requestScrollToItem(index, (keep.part * widths[size] / pictures.shape(clip) - keep.y).roundToInt())
+        }
+        // Two fingers belong to the pinch before the grid and its cells see them.
+        val pinch = Modifier.pointerInput(widths) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                var event = currentEvent
+                while (event.changes.count { it.pressed } < 2) {
+                    if (event.changes.none { it.pressed }) return@awaitEachGesture
+                    event = awaitPointerEvent(PointerEventPass.Initial)
+                }
+                at = event.calculateCentroid()
+                pinching = true
+                var left = zoom.value
+                try {
+                    while (event.changes.any { it.pressed }) {
+                        left *= event.calculateZoom()
+                        event.changes.forEach { it.consume() }
+                        val (next, rest) = pinchedCells(size, left, widths)
+                        if (next != size) {
+                            val y = at.y + state.layoutInfo.viewportStartOffset
+                            state.layoutInfo.visibleItemsInfo.filter { it.contentType == "clip" }.minByOrNull {
+                                abs(it.offset.y + it.size.height / 2 - y) + abs(it.offset.x + it.size.width / 2 - at.x)
+                            }?.let { kept[0] = Kept(next, it.key.toString(), ((y - it.offset.y) / it.size.height).coerceIn(0f, 1f), y) }
+                            if (columns[next] != columns[size]) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            size = next
+                            choices.edit { putInt("size", next) }
+                        }
+                        left = rest
+                        // Past the last size it gives way less and less.
+                        val end = if (left > 1) size == widths.lastIndex else size == 0
+                        val shown = if (end) left.pow(0.3f) else left
+                        scope.launch { zoom.snapTo(shown) }
+                        event = awaitPointerEvent(PointerEventPass.Initial)
+                    }
+                    event.changes.forEach { it.consume() }
+                } finally {
+                    scope.launch {
+                        zoom.animateTo(1f, Motion.snappy())
+                        pinching = false
+                    }
+                }
             }
-            items(those, { it.file.toString() }, contentType = { "clip" }) { clip ->
-                val place = Modifier.animateItem(Motion.smooth(), Motion.smooth(IntOffset.VisibilityThreshold), Motion.away()).graphicsLayer { alpha = seen(clip) }
-                ClipCell(clip, pictures, if (selected.isEmpty()) null else clip in selected, place, { if (selected.isEmpty()) onOpen(clip) else onSelect(clip) }) { onSelect(clip) }
+        }
+        LazyVerticalStaggeredGrid(
+            StaggeredGridCells.Fixed(columns[size]),
+            Modifier.fillMaxSize().then(pinch).clipToBounds().graphicsLayer {
+                scaleX = zoom.value
+                scaleY = scaleX
+                transformOrigin = TransformOrigin(at.x / this.size.width, at.y / this.size.height)
+            },
+            state, PaddingValues(GAP, room.calculateTopPadding(), GAP, room.calculateBottomPadding()), verticalItemSpacing = GAP, horizontalArrangement = Arrangement.spacedBy(GAP),
+        ) {
+            if (first != null) item("first", span = StaggeredGridItemSpan.FullLine) { first() }
+            for ((day, those) in days) {
+                item(day.toString(), "day", StaggeredGridItemSpan.FullLine) {
+                    Text(
+                        dayName(day, those.first().takenMs), Modifier.animateItem().padding(start = side + Space.l, top = Space.l, bottom = Space.xs).semantics { heading() },
+                        color = if (GLASS) Engraved else Faint, style = if (GLASS) Type.value else Type.format,
+                    )
+                }
+                items(those, { it.file.toString() }, contentType = { "clip" }) { clip ->
+                    val place = Modifier.animateItem(Motion.smooth(), if (pinching) null else Motion.smooth(IntOffset.VisibilityThreshold), Motion.away()).graphicsLayer { alpha = seen(clip) }
+                    ClipCell(clip, pictures, widths[size], if (selected.isEmpty()) null else clip in selected, place, { if (selected.isEmpty()) onOpen(clip) else onSelect(clip) }) { onSelect(clip) }
+                }
             }
         }
     }
@@ -427,7 +541,7 @@ private fun dayName(day: LocalDate, takenMs: Long): String = when (day) {
 
 /** [on] is null while nothing is selected. */
 @Composable
-private fun ClipCell(clip: Clip, pictures: Pictures, on: Boolean?, place: Modifier, onTap: () -> Unit, onHold: () -> Unit) {
+private fun ClipCell(clip: Clip, pictures: Pictures, wide: Float, on: Boolean?, place: Modifier, onTap: () -> Unit, onHold: () -> Unit) {
     val select = stringResource(R.string.select)
     var details by remember(clip) { mutableStateOf(pictures[clip]) }
     var unreadable by remember(clip) { mutableStateOf(false) }
@@ -436,15 +550,17 @@ private fun ClipCell(clip: Clip, pictures: Pictures, on: Boolean?, place: Modifi
         details = pictures.load(clip)
         unreadable = details == null
     }
+    val large = with(LocalDensity.current) { wide > LARGE.toPx() }
+    LaunchedEffect(clip, large, details != null) { if (large && details != null) pictures.large(clip, wide.roundToInt())?.let { details = it } }
     val format = if (unreadable) stringResource(R.string.unreadable) else details?.format ?: formatOf(clip)
     val length = details?.let { formatTimer(it.durationMs) }
     val chosen = animateFloatAsState(if (on == true) 1f else 0f, Motion.snappy(), label = "chosen")
     Box(
         place
             .aspectRatio(pictures.shape(clip))
-            .background(Unlit)
             // What swells in it stays in its cell.
-            .clipToBounds()
+            .then(if (GLASS) Modifier.clip(Squircle(CELL_CORNER)) else Modifier.clipToBounds())
+            .background(Unlit)
             .combinedClickable(onLongClickLabel = select, onLongClick = onHold, onClick = onTap)
             .clearAndSetSemantics {
                 contentDescription = listOfNotNull(clip.name, format, length).joinToString()
@@ -461,7 +577,7 @@ private fun ClipCell(clip: Clip, pictures: Pictures, on: Boolean?, place: Modifi
             Arrangement.spacedBy(Space.s),
         ) {
             val style = if (GLASS) Type.narrow else Type.label
-            Text(format, Modifier.weight(1f), style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (wide < with(LocalDensity.current) { NARROW.toPx() }) "" else format, Modifier.weight(1f), style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (length != null) Text(length, style = style)
         }
         if (GLASS) {

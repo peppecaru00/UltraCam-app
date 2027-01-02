@@ -162,16 +162,16 @@ private fun Amount(name: String, value: Float, range: ClosedFloatingPointRange<F
 
 /** Takes the place where the clip stands as the first or the last picture. */
 @Composable
-fun Trim(trimMs: LongRange?, positionMs: Long, durationMs: Long, onTrim: (LongRange?) -> Unit) = Section(stringResource(R.string.trim)) {
+fun Trim(trimMs: LongRange?, positionMs: () -> Long, durationMs: Long, onTrim: (LongRange?) -> Unit) = Section(stringResource(R.string.trim)) {
     val from = trimMs?.first ?: 0
     val to = trimMs?.last ?: durationMs
     Cell(stringResource(R.string.whole_clip), trimMs == null, Modifier.selectable(trimMs == null, role = Role.RadioButton) { onTrim(null) })
     Cell(
         if (from > 0) stringResource(R.string.start_at, formatTimer(from)) else stringResource(R.string.start_here), from > 0,
-        Modifier.clickable(durationMs > 0, role = Role.Button) { onTrim(trimmed(trimMs, durationMs, start = positionMs)) },
+        Modifier.clickable(durationMs > 0, role = Role.Button) { onTrim(trimmed(trimMs, durationMs, start = positionMs())) },
     )
     Cell(
         if (to < durationMs) stringResource(R.string.end_at, formatTimer(to)) else stringResource(R.string.end_here), to < durationMs,
-        Modifier.clickable(durationMs > 0, role = Role.Button) { onTrim(trimmed(trimMs, durationMs, end = positionMs)) },
+        Modifier.clickable(durationMs > 0, role = Role.Button) { onTrim(trimmed(trimMs, durationMs, end = positionMs())) },
     )
 }

@@ -55,6 +55,7 @@ interface RawPlayer : AutoCloseable {
     val positionMs: Long
     /** Starts over at the end. */
     var playing: Boolean
+    var muted: Boolean
     fun seekTo(positionMs: Long)
 }
 

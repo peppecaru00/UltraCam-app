@@ -29,6 +29,7 @@ interface Playback : AutoCloseable {
     /** 0 while the clip isn't open yet. */
     val durationMs: Long
     var playing: Boolean
+    var muted: Boolean
     fun seekTo(positionMs: Long)
     /** Between the first and the last [seekTo] of a finger on the slider. */
     fun scrub(on: Boolean)
@@ -38,6 +39,7 @@ class RawPlayback(val raw: RawPlayer) : Playback {
     override val positionMs by raw::positionMs
     override val durationMs by raw::durationMs
     override var playing by raw::playing
+    override var muted by raw::muted
     private var goesOn = false
 
     override fun seekTo(positionMs: Long) = raw.seekTo(positionMs)
@@ -103,6 +105,10 @@ class MoviePlayback(context: Context, private val clip: Clip) : Playback {
             player.playWhenReady = on
             player.prepare() // after an error it stands still until then
         }
+
+    override var muted
+        get() = player.volume == 0f
+        set(on) { player.volume = if (on) 0f else 1f }
 
     override fun seekTo(positionMs: Long) = player.seekTo(positionMs)
 

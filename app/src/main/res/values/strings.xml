@@ -200,6 +200,8 @@
     <string name="previous_clip">Previous clip</string>
     <string name="next_clip">Next clip</string>
     <string name="position">Position</string>
+    <string name="mute">Mute</string>
+    <string name="unmute">Turn the sound on</string>
     <string name="position_of">%1$s of %2$s</string>
     <string name="cant_play">This clip can\'t be played.</string>
     <string name="cinemadng_opens">CinemaDNG opens in an editor on a computer.</string>

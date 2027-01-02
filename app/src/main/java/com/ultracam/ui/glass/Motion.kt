@@ -112,12 +112,12 @@ internal fun Modifier.appearing(there: State<Float>, soft: Boolean = true) = gra
     renderEffect = if (soft && seen > 0 && blur > 0.5f) BlurEffect(blur, blur, TileMode.Decal) else null
 }
 
-/** Comes and goes with its glass. */
+/** Comes and goes with its glass. One that [stays] keeps its place meanwhile. */
 @Composable
-internal fun Shown(visible: Boolean, modifier: Modifier = Modifier, soft: Boolean = true, leaves: SpringSpec<Float> = Motion.away(), comes: SpringSpec<Float> = Motion.smooth(), content: @Composable () -> Unit) {
+internal fun Shown(visible: Boolean, modifier: Modifier = Modifier, soft: Boolean = true, stays: Boolean = false, leaves: SpringSpec<Float> = Motion.away(), comes: SpringSpec<Float> = Motion.smooth(), content: @Composable () -> Unit) {
     val there = animateFloatAsState(if (visible) 1f else 0f, if (visible) comes else leaves, label = "shown")
     val any by remember { derivedStateOf { there.value > 0f } }
-    if (visible || any) CompositionLocalProvider(LocalThere provides within(there)) { Box(modifier.appearing(there, soft = soft)) { content() } }
+    if (visible || any || stays) CompositionLocalProvider(LocalThere provides within(there)) { Box(modifier.appearing(there, soft = soft)) { content() } }
 }
 
 /** What comes and goes inside of something that does so too. */

@@ -120,10 +120,10 @@ Many players stutter on APV, can't open ProRes, and show log as a flat grey pict
 **Watch**
 - Plays H.264, HEVC and APV (all hardware accelerated), all five kinds of ProRes, and UCRAW with its sound
 - Shows log clips through Rec.709 or any of your LUTs, without changing the file
-- Double tap to magnify and check focus, swipe to go to the next clip, drag the timeline to scrub
+- Pinch up to 200 % or double tap to check focus, swipe to go to the next clip, drag the timeline to scrub
 
 **Organize**
-- All clips in one grid, each in its own shape, sorted by day
+- All clips in one grid, each in its own shape, sorted by day; pinch for larger or smaller ones
 - Hold to select several, then share, export or delete them together
 - Codec, curve, size, frame rate, length and file size for every clip
 
